@@ -1,0 +1,7 @@
+<!doctype html><title>Curl docs</title>
+<h2>Create an order</h2>
+<pre>curl -X POST https://api.acme.test/v2/orders \
+  -H "Authorization: Bearer TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"sku": "A1", "qty": 2}'</pre>
+<h2>Fetch orders</h2><pre>curl "https://api.acme.test/v2/orders?status=open"</pre>

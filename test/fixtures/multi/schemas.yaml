@@ -1,0 +1,4 @@
+Pet:
+  type: object
+  required: [name]
+  properties: { name: { type: string }, parent: { $ref: "#/Pet" } }

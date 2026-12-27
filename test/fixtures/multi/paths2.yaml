@@ -1,0 +1,6 @@
+pets:
+  post:
+    consumes: [application/json]
+    parameters:
+      - $ref: "./params2.yaml#/PetBody"
+    responses: { "200": { $ref: "./params2.yaml#/Ok" } }

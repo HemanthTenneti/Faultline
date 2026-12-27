@@ -1,0 +1,2 @@
+PetBody: { name: body, in: body, required: true, schema: { $ref: "./schemas.yaml#/Pet" } }
+Ok: { description: ok, schema: { $ref: "./schemas.yaml#/Pet" } }
