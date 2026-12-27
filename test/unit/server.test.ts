@@ -104,6 +104,14 @@ describe('scanning', () => {
       expect([report.status, report.headers.get('content-type'), report.headers.get('content-disposition')]).toEqual([200, expect.stringContaining(type!), expect.stringContaining('attachment')]);
       expect(await report.text()).toContain('/products');
     }
+    const path = process.env.PATH;
+    try {
+      process.env.PATH = '/nowhere';
+      const pdf = await fetch(`${origin}/api/report/pdf`, { headers: { 'x-faultline-token': token } });
+      expect([pdf.status, await pdf.json()]).toEqual([400, { error: expect.stringContaining('LaTeX'), suggestion: expect.stringContaining('Tectonic') }]);
+    } finally {
+      process.env.PATH = path;
+    }
     expect((await fetch(`${origin}/api/report/exe`, { headers: { 'x-faultline-token': token } })).status).toBe(404);
   });
 

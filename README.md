@@ -58,6 +58,16 @@ faultline scan openapi.yaml --base-url http://localhost:3000
 
 The reports are written to `faultline-report/` as Markdown, HTML and JSON.
 
+### PDF
+
+Add `--pdf` to get the report as a PDF too, or choose PDF under "Save report" in the browser. This needs LaTeX. [Tectonic](https://tectonic-typesetting.github.io) is the smallest way to get it:
+
+```bash
+brew install tectonic
+```
+
+Tectonic downloads its fonts and packages the first time, so the first PDF needs a connection and can take a few minutes. XeLaTeX and LuaLaTeX work as well. Long texts are cut in the PDF; the web report has them in full.
+
 ### Logging in
 
 Put credentials in environment variables, so that they stay out of your shell history:

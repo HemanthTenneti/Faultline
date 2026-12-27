@@ -15,12 +15,14 @@ interface Item {
   /** Worst first. */
   findings: Finding[];
 }
-const DOWNLOADS = [['html', 'Web page', 'To read or share'], ['md', 'Markdown', 'For an issue or a wiki'], ['json', 'JSON', 'For other programs']] as const;
+const DOWNLOADS = [['html', 'Web page', 'To read or share'], ['pdf', 'PDF', 'To print or attach'], ['md', 'Markdown', 'For an issue or a wiki'], ['json', 'JSON', 'For other programs']] as const;
+type Format = (typeof DOWNLOADS)[number][0];
 const PAGE = 100;
 const MEANING = new Map(MEANINGS);
 
 export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: () => void }) {
   const [error, setError] = useState<unknown>();
+  const [saving, setSaving] = useState(false);
   const [tone, setTone] = useState<Tone>();
   const [picked, setPicked] = useState<string>();
   const findingsHeading = useRef<HTMLHeadingElement>(null);
@@ -31,6 +33,17 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
   const wanted = useMemo(() => (tone ? items.filter((item) => item.findings.some((f) => toneOf(f) === tone)) : items), [items, tone]);
   const left = skipped(result);
   const testData = testDataLines(result);
+  const save = async (format: Format) => {
+    setError(undefined);
+    setSaving(format === 'pdf');
+    try {
+      await downloadReport(format);
+    } catch (problem) {
+      setError(problem);
+    } finally {
+      setSaving(false);
+    }
+  };
   const toFindings = () => {
     findingsHeading.current?.scrollIntoView();
     findingsHeading.current?.focus({ preventScroll: true });
@@ -43,11 +56,12 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
           <div className="headline">
             <h1 tabIndex={-1}>{verdict(result)}</h1>
             <div className="actions">
-              <SaveMenu onError={setError} />
+              <SaveMenu busy={saving} onSave={(format) => void save(format)} />
               <button type="button" onClick={onAgain}>Scan again</button>
             </div>
           </div>
           <p className="lead">{count(summary.casesRun, 'case')} on {count(summary.endpointsTested, 'endpoint')} of {result.api.title}, in {duration(result.durationMs)}.</p>
+          <p role="status" className={saving ? undefined : 'hidden'}>{saving ? 'Making the PDF. The first one can take a few minutes.' : ''}</p>
           {result.stoppedEarly ? <p className="alert">{result.stoppedEarly} These results are partial.</p> : null}
           {result.credentialsRefused ? <p className="alert">The login was refused by every endpoint that needs one. Check that it is still valid.</p> : null}
           <Problem error={error} />
@@ -91,7 +105,7 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
   );
 }
 
-function SaveMenu({ onError }: { onError: (error: unknown) => void }) {
+function SaveMenu({ busy, onSave }: { busy: boolean; onSave: (format: Format) => void }) {
   const menu = useRef<HTMLDetailsElement>(null);
   const close = (focus: boolean) => {
     if (!menu.current?.open) return;
@@ -103,9 +117,9 @@ function SaveMenu({ onError }: { onError: (error: unknown) => void }) {
       <summary className="primary">Save report</summary>
       <ul>
         {DOWNLOADS.map(([format, name, use]) => (
-          <li key={format}><button type="button" onClick={() => {
+          <li key={format}><button type="button" disabled={busy} onClick={() => {
             close(true);
-            void downloadReport(format).catch(onError);
+            onSave(format);
           }}><strong>{name}</strong> <span className="quiet">{use}</span></button></li>
         ))}
       </ul>

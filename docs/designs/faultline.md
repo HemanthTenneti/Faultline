@@ -472,7 +472,7 @@ interface CaseResult {
     | `POST /api/plan` | `ScanOptions` | `Plan` without `api.document` |
     | `POST /api/scan` | `ScanOptions` and `confirmedProduction` | `ScanEvent`s, one JSON object per line. Closing the request stops the scan. 409 if one is running |
     | `POST /api/sample` | none | `{ docs, baseUrl, bearer, otherIds }` for the sample API, started on a free local port |
-    | `GET /api/report/:format` | none | The last result as `md`, `html` or `json`; 404 if none |
+    | `GET /api/report/:format` | none | The last result as `md`, `html`, `json` or `pdf`; 404 if none. A PDF without LaTeX gives 400 with advice |
 
 *   `ui/index.html`, `ui/vite.config.ts`, `ui/src/main.tsx`, `App.tsx`, `api.ts`, `styles.css`, and `steps/Docs.tsx`, `steps/Setup.tsx`, `steps/Progress.tsx`, `steps/Results.tsx` (Create). Setup shows the endpoint list, base URL, credentials and read-only. Speed, timeout, case limit, `--param` and `--other-id` values sit under "Advanced".
 *   `test/unit/server.test.ts` (Create): requests without the token, with a foreign `Host` or with a foreign `Origin` are refused.
@@ -498,6 +498,8 @@ interface CaseResult {
 *   **Method filter, test data and clean-up** were added after the first release. `ResourcePool` keeps the records that a create request made, in order. It leaves out IDs that a list showed earlier, and IDs that a second create returned with a status other than 201, because such an API returns existing records. Clean-up runs in `src/scanner.ts` after the scan, also after a cancelled one. It makes two rounds, so that a record refused because of a dependent one gets a second try, and stops after three requests without an answer.
 
 *   **Brand.** `src/reporter/brand.ts` holds the logo and three colour sets (light, dark, and the deep green result block), and both the web report and the interface take their CSS variables from it. The idea is rock layers with a fault through them: `src/reporter/trace.ts` draws one layer per endpoint and one block per request, and a block drops further the worse the finding is. Hollow blocks need review. `ui/src/Layers.tsx`, `Strata.tsx`, `Mark.tsx` and `Tally.tsx` draw it in the browser. Tests check the contrast of every text colour. The interface ships its own fonts (Archivo and JetBrains Mono); the web report uses system fonts, so that it stays one small file. The terminal uses its own red, yellow, blue and magenta, and none if `NO_COLOR` is set or the output goes to a file.
+
+*   **PDF report.** `src/reporter/latex.ts` turns a result into LaTeX, and `src/reporter/pdf.ts` compiles it with the first of `tectonic`, `xelatex` and `lualatex` on the `PATH`. Text from the API and the docs is hostile input here: only letters, digits, spaces and a few signs reach LaTeX as they are, and every other character is written as its number, so none can act as a command. LaTeX also runs with shell commands off, in a temporary folder, without Faultline's credentials in its environment, and for at most five minutes. A character that the font lacks appears as `[U+1F600]`.
 
 ### Verification Plan
 

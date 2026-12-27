@@ -5,6 +5,7 @@ import express, { type ErrorRequestHandler } from 'express';
 import { looksLikeProduction } from '../cli/safety.ts';
 import { inspect, LoaderError, plan, scan, UsageError } from '../engine.ts';
 import { buildReports } from '../reporter/index.ts';
+import { LatexError, toPdf } from '../reporter/pdf.ts';
 import { slim } from '../reporter/json.ts';
 import { startSampleApi, type SampleApi } from '../sample-api/start.ts';
 import type { ScanEvent, ScanResult } from '../types.ts';
@@ -92,6 +93,11 @@ export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui',
     res.json({ docs, baseUrl, bearer, otherIds });
   });
 
+  app.get('/api/report/pdf', async (_req, res, next) => {
+    if (!last) return next();
+    res.type('application/pdf').attachment('report.pdf').send(await toPdf(last, { env: process.env }));
+  });
+
   app.get('/api/report/:format', (req, res) => {
     const report = Object.hasOwn(REPORTS, req.params.format) ? REPORTS[req.params.format as keyof typeof REPORTS] : undefined;
     if (!report || !last) return void res.status(404).json({ error: 'There is no such report yet.' });
@@ -104,6 +110,7 @@ export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui',
   const onError: ErrorRequestHandler = (error: Error & { status?: number }, _req, res, next) => {
     if (res.headersSent) return next(error);
     if (error instanceof UsageError || error instanceof LoaderError) return void res.status(400).json({ error: error.message, suggestion: error.suggestion });
+    if (error instanceof LatexError) return void res.status(500).json({ error: error.message, suggestion: 'Save the web page instead. Its print option makes a PDF too.' });
     if (error.status === 413) return void res.status(413).json({ error: 'This file is too large.', suggestion: 'The limit is 45 MB.' });
     if (error.status && error.status < 500) return void res.status(error.status).json({ error: error.message });
     console.error(error);

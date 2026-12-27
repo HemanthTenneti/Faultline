@@ -5,6 +5,7 @@ import { Command, CommanderError, InvalidArgumentError, Option } from 'commander
 import { inspect, LoaderError, plan, scan, UsageError } from '../engine.ts';
 import { byWeight, count, duration, labelOf, skipped, testDataLines, tested, verdict } from '../reporter/common.ts';
 import { buildReports } from '../reporter/index.ts';
+import { findLatex, LatexError, toPdf } from '../reporter/pdf.ts';
 import { exitCode, type FailOn } from '../reporter/summary.ts';
 import { METHODS, type Credentials, type Method, type Plan, type ScanEvent, type ScanOptions, type ScanResult } from '../types.ts';
 import { startUi } from '../server/index.ts';
@@ -71,6 +72,7 @@ interface ScanFlags {
   timeout: number;
   out: string;
   json?: true;
+  pdf?: true;
   failOn: FailOn;
   yes?: true;
 }
@@ -149,7 +151,7 @@ function progress(io: Io): (event: ScanEvent) => void {
   };
 }
 
-function printResult(result: ScanResult, reportDir: string, paint: Paint): string {
+function printResult(result: ScanResult, reportDir: string, others: string[], paint: Paint): string {
   const { summary } = result;
   const tally = ([['high', summary.high, 'high'], ['medium', summary.medium, 'medium'], ['low', summary.low, 'low'], ['review', summary.needsReview, 'to review']] as const).map(([color, n, name]) => (n ? paint(color, `${n} ${name}`) : `${n} ${name}`)).join(', ');
   const lines = [`${verdict(result)}.`, `${tally}. ${count(summary.casesRun, 'case')} on ${count(summary.endpointsTested, 'endpoint')} in ${duration(result.durationMs)}.`];
@@ -162,7 +164,7 @@ function printResult(result: ScanResult, reportDir: string, paint: Paint): strin
   if (top.length) lines.push('');
   for (const { finding, name, id } of top.slice(0, 10)) lines.push(`  ${paint(finding.status === 'needs-review' ? 'review' : finding.severity, labelOf(finding))}  ${safe(`${id}, ${name}`)}`, `      ${safe(finding.explanation)}`);
   if (top.length > 10) lines.push(`  and ${top.length - 10} more in the report.`);
-  lines.push('', `Report: ${safe(join(reportDir, FILES.html))} (also ${FILES.markdown} and ${FILES.json})`, '');
+  lines.push('', `Report: ${safe(join(reportDir, FILES.html))} (also ${others.slice(0, -1).join(', ')} and ${others.at(-1)})`, '');
   return lines.join('\n');
 }
 
@@ -210,6 +212,7 @@ export async function main(args: string[], io: Io): Promise<number> {
     .option('--max-cases <n>', 'most cases per endpoint', number((n) => Number.isInteger(n) && n > 0, 'a whole number above 0'), 200)
     .option('--timeout <seconds>', 'longest wait for a response', number((n) => n > 0, 'a number above 0'), 10)
     .option('-o, --out <dir>', 'folder for the reports', 'faultline-report')
+    .option('--pdf', 'also write the report as a PDF (needs LaTeX, such as Tectonic)')
     .option('--json', 'also print the result as JSON')
     .addOption(new Option('--fail-on <severity>', 'lowest severity that gives exit code 1').choices(['high', 'medium', 'low', 'never']).default('high'))
     .option('-y, --yes', 'do not stop at an address that looks like production')
@@ -226,17 +229,34 @@ export async function main(args: string[], io: Io): Promise<number> {
         code = 2;
         return;
       }
+      if (flags.pdf) findLatex(io.env);
       const result = await scan(options, progress(io), io.signal);
       const reports = buildReports(result);
       const dir = resolve(io.cwd, flags.out);
       await mkdir(dir, { recursive: true });
       await Promise.all((Object.keys(FILES) as (keyof typeof FILES)[]).map((format) => writeFile(join(dir, FILES[format]), reports[format])));
-      const text = printResult(result, relative(io.cwd, dir) || '.', painter(flags.json ? io.color?.err : io.color?.out));
+      let pdfProblem: LatexError | undefined;
+      if (flags.pdf) {
+        io.err('Making the PDF. The first one can take a few minutes, because Tectonic downloads its fonts.\n');
+        try {
+          await writeFile(join(dir, 'report.pdf'), await toPdf(result, { env: io.env }));
+        } catch (error) {
+          if (!(error instanceof LatexError)) throw error;
+          pdfProblem = error;
+          await writeFile(join(dir, 'report.tex'), error.tex);
+        }
+      }
+      const others = [FILES.markdown, FILES.json, ...(flags.pdf && !pdfProblem ? ['report.pdf'] : [])];
+      const text = printResult(result, relative(io.cwd, dir) || '.', others, painter(flags.json ? io.color?.err : io.color?.out));
       if (flags.json) {
         io.err(text);
         io.out(reports.json);
       } else io.out(text);
       code = exitCode(result, flags.failOn);
+      if (pdfProblem) {
+        io.err(safe(`${pdfProblem.message}\nThe other reports are fine. The LaTeX source is in report.tex.\n`));
+        code = 2;
+      }
     });
 
   program

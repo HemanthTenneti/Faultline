@@ -53,7 +53,7 @@ export async function runScan(options: ScanOptions, confirmedProduction: boolean
   }
 }
 
-export async function downloadReport(format: 'html' | 'md' | 'json'): Promise<void> {
+export async function downloadReport(format: 'html' | 'pdf' | 'md' | 'json'): Promise<void> {
   const url = URL.createObjectURL(await (await request(`/api/report/${format}`)).blob());
   Object.assign(document.createElement('a'), { href: url, download: `faultline-report.${format}` }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);

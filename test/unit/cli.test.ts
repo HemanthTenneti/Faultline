@@ -61,6 +61,23 @@ describe('scan', () => {
     expect((await cli(['scan', spec(), '--base-url', url, '--rate', '1000', '--fail-on', 'never'])).code).toBe(0);
   });
 
+  test('--pdf checks for LaTeX before it sends anything, and keeps the other reports if LaTeX fails', async () => {
+    const url = await serve();
+    const latex = (script: string) => {
+      const bin = mkdtempSync(join(tmpdir(), 'faultline-bin-'));
+      writeFileSync(join(bin, 'tectonic'), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+      return { PATH: `${bin}:/bin:/usr/bin` };
+    };
+    const args = ['scan', spec(), '--base-url', url, '--rate', '1000', '--pdf'];
+    const none = await cli(args, { PATH: '/nowhere' });
+    expect([none.code, calls, none.err]).toEqual([2, [], expect.stringContaining('brew install tectonic')]);
+    const made = await cli(args, latex('printf "%%PDF-fake" > report.pdf'));
+    expect([made.code, readdirSync(join(dir, 'faultline-report')).sort(), made.out]).toEqual([0, ['report.html', 'report.json', 'report.md', 'report.pdf'], expect.stringContaining('report.pdf')]);
+    const failed = await cli([...args, '--out', 'f'], latex('echo "! Broken."; exit 1'));
+    expect([failed.code, readdirSync(join(dir, 'f')).sort(), failed.err]).toEqual([2, ['report.html', 'report.json', 'report.md', 'report.tex'], expect.stringContaining('! Broken.')]);
+    expect(failed.out).not.toContain('report.pdf');
+  });
+
   test('refuses to run without --base-url', async () => {
     const { code, err } = await cli(['scan', spec()]);
     expect(code).toBe(2);
