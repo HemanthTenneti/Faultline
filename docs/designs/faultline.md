@@ -37,7 +37,7 @@ Some readers of the results are not developers, so every finding needs a plain-E
 *   GraphQL, gRPC, WebSocket or SOAP.
 *   Multipart file uploads. Those endpoints are listed as skipped with the reason.
 *   Load testing, OAuth login flows, or confirming exploits. Injection and access-control probes point a person at something to check.
-*   Postman collections. The loader's adapter shape leaves room for them.
+*   Postman collections.
 
 ## Open Questions
 
@@ -114,7 +114,7 @@ Every source is converted to one `ApiModel`. Nothing after the loader knows whic
 
 A spec with mistakes is still used if its paths can be read; validation errors become warnings in the report. References to other files are followed. When the spec came from a URL, references may only be fetched over HTTP, so a remote document cannot make Faultline read local files. A document from a public address may not lead Faultline, by reference, link or redirect, to a private, loopback or link-local address.
 
-**Guessed endpoints** come from step 4. Their required flags and types may be wrong, so any finding that depends on the schema is marked "needs review". A server crash is still a confirmed failure.
+**Guessed endpoints** come from step 4. Their required flags and types may be wrong, so any finding that depends on the schema is marked "needs review". A server crash does not depend on the schema, so it is judged as usual.
 
 ### Schema tools
 
@@ -160,7 +160,7 @@ type Expectation = 'reject' | 'accept' | 'no-crash' | 'not-found' | 'unauthorize
 | `not-found` | 4xx except 429 | 2xx: `wrong-status` |
 | `unauthorized` (no or invalid credentials) | 401, 403 | 2xx: `auth-bypass` |
 | `forbidden` (another user's ID) | 401, 403, 404 | 2xx: `possible-idor` |
-| `method-not-allowed` | 405, 501, 401, 403 | 2xx: `undocumented-method`; 404: `wrong-status` |
+| `method-not-allowed` | 405, 501, 401, 403 | 2xx: `undocumented-method`; 404 on a path without an ID: `wrong-status` |
 
 Every other status below 500 is inconclusive. For `reject` that means 401, 403, 404, 409 and 429, because the server may have refused for a reason unrelated to the bad input. Redirects are inconclusive everywhere except `no-crash`. If a baseline is redirected, the report suggests correcting the base URL.
 
@@ -168,7 +168,7 @@ A 5xx is a failure under every expectation, apart from 501 in the last row. It i
 
 Removing or emptying a path parameter would address a different route, so `missing-required` and `empty-values` leave path parameters alone.
 
-**One change per case.** Each case is the baseline with a single difference, so a failure has one cause. The baseline is a template: fields that are often unique (emails, UUIDs, unconstrained strings) hold a placeholder that is filled with a fresh value when the request is sent. Without this, every create request after the first could be refused as a duplicate, and a missing check would look like a correct refusal. A 409 on a `reject` case is inconclusive.
+**One change per case.** Each case is the baseline with a single difference, so a failure has one cause. The baseline is a template: fields that are often unique (emails, UUIDs, unconstrained strings) hold a placeholder that is filled with a fresh value when the request is sent. The placeholder is used even if the documentation gives an example or default, unless the schema allows only fixed values. Without this, every create request after the first could be refused as a duplicate, and a missing check would look like a correct refusal. A 409 on a `reject` case is inconclusive.
 
 **The validator decides the expectation.** If a draft has no `expect`, Faultline checks the changed request against the documentation: the schema, whether a body is required, and its media type. Invalid becomes `reject`: a 4xx is correct and a 2xx is a validation gap. Valid becomes `no-crash`: anything but a 5xx is correct. An empty string sent to a field with no `minLength` is therefore not reported as a gap, because the documentation allows it. This rule avoids reporting input the documentation allows, and means a new generator only has to propose values.
 
@@ -195,26 +195,25 @@ Generators sit in an ordered array in `generator/index.ts`. Adding one means wri
 
 Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`, without following redirects so credentials never leave the target host. The order is chosen so that real IDs exist before they are needed: list and create endpoints first, then read, update, and delete.
 
-*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. In a response object, or in each object of a list (at the top level or under a single array property), the ID is the property named like the path parameter, then `id`, `_id` or `uuid`; failing that, the last segment of a `Location` header. IDs are stored under the path before the parameter, so `/users/{userId}` uses IDs from `/users`. The pool remembers which ones this scan created. `--param name=value` overrides the pool. If the same name follows different paths, the value must say which one, as in `--param /users:id=5`; Faultline refuses an ambiguous value. `--other-id` accepts the same form. An ID that was deleted is replaced by the next one.
-*   **Existing records are left alone.** These rules apply unless `--allow-existing` is given, which is meant for throwaway databases. An endpoint that cannot follow them is skipped, and the report says why.
+*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. In a response object, or in each object of a list (at the top level or under a single array property), the ID is the property named like the path parameter, then `id`, `_id` or `uuid`; failing that, the last segment of a `Location` header. IDs are stored under the path before the parameter, so `/users/{userId}` uses IDs from `/users`. The pool remembers which ones this scan created. `--param name=value` overrides the pool. If the same name follows different paths, the value must say which one, as in `--param /users:id=5`; Faultline refuses an ambiguous value. `--other-id` accepts the same form. An ID that was deleted is replaced by the next one. When a write needs an ID this scan created and none is left, Faultline sends the collection's POST baseline again; if that fails, the case is inconclusive.
+*   **Existing records are left alone.** An endpoint that cannot follow these rules is skipped, and the report says why.
     *   POST, PUT, PATCH and DELETE with a path parameter only use an ID that this scan created or that was given with `--param`.
     *   PUT, PATCH and DELETE without a path parameter, such as `DELETE /users` or `PUT /settings`, are not sent.
     *   A write to an ID that should not exist is only sent after a GET on that ID returned 404.
-    *   Undocumented methods other than GET are only tried on such an ID, with an empty body.
+    *   Undocumented methods other than GET are only tried on such an ID, with an empty body. On a path without an ID they are not tried.
     *   POST without a path parameter is sent as documented, so a scan does add records.
 *   **References between records.** A body or query field named like another collection, such as `productId` for `/products`, is filled from the pool. `--param` also applies to fields.
-*   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials. If the valid request itself gives a 5xx, that is one finding and the endpoint stops there. Auth cases always run last, in case bad credentials lock the account.
+*   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials. If the valid request itself gives a 5xx, that is one finding and the endpoint stops there. Auth cases for all endpoints run at the end of the scan, in case bad credentials lock the account.
 *   **Throttling.** On 429, Faultline waits as told (at most 30 seconds) and retries twice, then marks the case inconclusive.
-*   **Lost API.** After three network failures in a row, Faultline repeats a GET that worked earlier, or opens a connection if there was none, three times over five seconds. If all fail, the scan stops, the first request that failed is reported as the possible cause, and partial reports are written with exit code 2. If one works, the endpoint's remaining cases are marked inconclusive.
+*   **Lost API.** After three network failures in a row, Faultline repeats a GET that worked earlier, or opens a connection if there was none, three times over five seconds. If all fail, the scan stops, the first request that failed is reported as the possible cause, and partial reports are written. If one works, the endpoint's remaining cases are marked inconclusive.
 *   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. `--include` and `--exclude` select endpoints.
-
 *   **Access to other users' records.** Another user's IDs come from `--other-id`. A success there is reported as a possible IDOR, marked "needs review" because the record may be public. Without the flag the check does not run, and the report lists it as not tested. Guessing neighbouring IDs was dropped: a success would say nothing about who owns the record.
 
 ### Judging
 
 | Observation | Kind | Severity | Status |
 | :--- | :--- | :--- | :--- |
-| 5xx, except 501 for a wrong method and any 5xx after an injection probe | `server-error` | high | confirmed |
+| 5xx, except the rows below, 501 for a wrong method, and any 5xx after an injection probe | `server-error` | high | confirmed |
 | 502, 503 or 504, which may come from a proxy | `server-error` | medium | needs review |
 | 2xx without valid credentials where the docs require them | `auth-bypass` | high | confirmed |
 | The API stopped answering during the scan | `api-down` | high | needs review |
@@ -225,8 +224,7 @@ Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`
 | Server file path in the body, same exception | `leak` | low | needs review |
 | Baseline refused with a 4xx | `baseline-failed` | medium | needs review |
 | Valid boundary value refused with 400 or 422 | `over-strict` | low | confirmed |
-| Undocumented status; 404 instead of 405 | `undocumented-status`, `wrong-status` | low | confirmed |
-| 2 MB body accepted | `no-size-limit` | low | needs review |
+| Undocumented status; 404 instead of 405 on a path without an ID | `undocumented-status`, `wrong-status` | low | confirmed |
 | Crash or database error after an injection probe | `injection` | high | needs review |
 | Script probe returned unescaped in an HTML response | `injection` | medium | needs review |
 | Another user's resource returned | `possible-idor` | high | needs review |
@@ -401,7 +399,7 @@ interface CaseResult {
 #### Phase 4: Runner and judge
 
 *   `src/runner/rate-limiter.ts`, `http.ts`, `credentials.ts`, `resource-pool.ts` (Create). `send(plan)` returns an `Exchange` and never throws for HTTP or network errors. Credentials: explicit header name wins, then the scheme's documented location, then `Authorization` for bearer and basic and `X-API-Key` for keys. The expired-looking bearer token is a JWT whose `exp` is in 2001.
-*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. The engine, not the judge, decides `api-down`. Response lookup is exact status, then range such as `4XX`, then `default`. For auth cases a 404 is inconclusive.
+*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. The engine, not the judge, decides `api-down`. Response lookup is exact status, then range such as `4XX`, then `default`.
 *   `src/engine.ts` (Create): `inspect(input)`, `plan(options)`, `scan(options, onEvent, signal)`.
 *   `test/unit/judge.test.ts`, `test/unit/runner.test.ts` (Create): one test per row of the judging table; injection and guessed-schema findings are never confirmed, except crashes on guessed endpoints; limiter spacing with fake timers; secrets masked; redirects not followed.
 
@@ -409,7 +407,7 @@ interface CaseResult {
 
 *   `src/reporter/*.ts` (Create).
 *   `src/cli/safety.ts` (Create): `looksLikeProduction(url)`.
-*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--allow-existing`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
+*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
 *   `test/unit/reporter.test.ts`, `test/unit/safety.test.ts` (Create): escaping of hostile text, summary counts, host classification.
 
 #### Phase 6: Sample API and end-to-end test
