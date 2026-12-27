@@ -44,6 +44,15 @@ describe('baseline', () => {
     expect(baselineOf(e, { documented: true }).body).toMatchObject({ value: { name: 'Lamp', price: 12.5 } });
   });
 
+  test('a documented example keeps its nulls and empty lists, and gains no fields it leaves out', () => {
+    const example = { shopId: 'shop-1', couponId: null, tags: [] };
+    const nullable = { anyOf: [{ type: 'string', minLength: 1 }, { type: 'null' }] };
+    const order = withBody({ shopId: { type: 'string' }, couponId: nullable, tags: { type: 'array', items: { type: 'string' } }, giftId: { type: 'string' } }, ['shopId', 'couponId']);
+    order.body!.example = example;
+    expect(baselineOf(order, { documented: true }).body).toMatchObject({ value: example });
+    expect(Object.keys((baselineOf(order, { documented: true }).body as { value: object }).value)).toEqual(Object.keys(example));
+  });
+
   test('says which field could not be built', () => {
     const impossible = withBody({ a: { type: 'string', minLength: 3, maxLength: 1 } }, ['a']);
     expect(buildBaseline(impossible, registry)).toEqual({ reason: expect.stringContaining('"a"') });

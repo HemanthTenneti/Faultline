@@ -485,7 +485,7 @@ interface CaseResult {
 ### Changes made while building
 
 *   **More files.** `src/generator/check.ts`, `src/schema/wire.ts`, `src/runner/redact.ts`, `src/scanner.ts`, `src/prepare.ts`, `src/cli/bin.ts`, `src/reporter/common.ts`, `src/reporter/trace.ts`, `src/server/options.ts`, `ui/src/settings.ts`, `ui/src/types.ts`, `ui/src/Trace.tsx`, `ui/src/Problem.tsx`. Each splits off something that had grown a second use or its own tests.
-*   **Valid request.** Optional query and header parameters are left out, because filters hide records whose IDs are needed later. A third attempt uses the documented examples word for word.
+*   **Valid request.** Optional query and header parameters are left out, because filters hide records whose IDs are needed later. If it is refused with 400, 404, 409 or 422, a second attempt sends only the required fields and a third uses the documented examples word for word, with their nulls and empty lists and without the optional fields they leave out. 404 and 409 count because a made-up reference to another record is often refused that way.
 *   **Access checks are never dropped as duplicates.** The end-to-end test showed that "another user's record" can be the same request as a boundary case.
 *   **Oversized bodies.** A network error during a very large upload is inconclusive, not a crash.
 *   **Request bodies in reports** are shown as sent. Only credentials are hidden in requests.

@@ -150,6 +150,8 @@ export function sample(schema: Schema, registry: SchemaRegistry, options: Sample
   function build(original: Schema, name: string, example: unknown, depth: number, parents: string[], extra?: Json): unknown {
     if (++parts > MAX_PARTS * 4) throw new Impossible('the schema is too large');
     if (depth > MAX_DEPTH) throw new Impossible('the schema refers to itself without end');
+    const isEmpty = example === null || (Array.isArray(example) && !example.length);
+    if (options.documented && isEmpty && isValid(original, example)) return example;
     const flat = registry.flatten(extra ? { allOf: [original, extra] } : original);
     if (flat.choices.length) {
       const [branches, ...rest] = flat.choices as [Schema[], ...Schema[][]];
@@ -215,6 +217,7 @@ export function sample(schema: Schema, registry: SchemaRegistry, options: Sample
       const target = typeof child === 'object' ? (child.$ref ?? (child.items as Json | undefined)?.$ref) : undefined;
       const repeats = typeof target === 'string' && parents.includes(target);
       if (!required.has(key) && (options.requiredOnly || repeats || parts > MAX_PARTS)) continue;
+      if (options.documented && example && !required.has(key) && !(key in example)) continue;
       if (registry.flatten(child).schema.readOnly === true) continue;
       try {
         result[key] = build(child, key, example?.[key], depth + 1, typeof target === 'string' ? [...parents, target] : parents);

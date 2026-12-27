@@ -179,7 +179,8 @@ export class Scanner {
     };
     let best = await attempt(first);
     for (const options of [{ requiredOnly: true }, { documented: true }]) {
-      if (![400, 422].includes(best.exchange.response?.status ?? 0)) break;
+      // A made-up reference to another record is often refused with 404 or 409.
+      if (![400, 404, 409, 422].includes(best.exchange.response?.status ?? 0)) break;
       const built = this.#baseline(state.endpoint, options);
       if ('reason' in built || JSON.stringify(built.plan) === JSON.stringify(first.plan)) continue;
       const next = await attempt(built);

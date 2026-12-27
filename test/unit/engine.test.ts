@@ -151,6 +151,12 @@ describe('the valid request', () => {
     expect(of(example, 'POST /a').baseline).toBe('passed');
   });
 
+  test.each([404, 409])('falls back to the documented example when made-up references are refused with %i', async (refusal) => {
+    const { baseUrl } = await api(({ json }) => (json?.shopId === 'shop-1' ? [200, {}] : [refusal, {}]));
+    const docs = spec({ '/orders': { post: { requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['shopId'], properties: { shopId: { type: 'string' } } }, example: { shopId: 'shop-1' } } } }, responses: {} } } });
+    expect(of(await run(docs, baseUrl), 'POST /orders').baseline).toBe('passed');
+  });
+
   test('if it is refused, passing cases are inconclusive but crashes still count', async () => {
     const { baseUrl } = await api(({ json, body: text }) => (text && json === undefined ? [500, {}] : [400, {}]));
     const result = await run(spec({ '/a': { post: { requestBody: body({ n: { type: 'integer', minimum: 1 } }, ['n']), responses: {} } } }), baseUrl);
