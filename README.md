@@ -44,7 +44,7 @@ See which endpoints Faultline finds in your docs:
 faultline routes https://example.com/openapi.json
 ```
 
-List the requests a scan would send, without sending any:
+List the requests a scan would send, and how long that takes, without sending any:
 
 ```bash
 faultline scan openapi.yaml --base-url http://localhost:3000 --dry-run

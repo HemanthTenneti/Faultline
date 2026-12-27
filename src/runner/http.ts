@@ -1,6 +1,7 @@
 import { Agent, request as httpRequest } from 'undici';
 import type { Credentials, Endpoint, Exchange, RequestPlan, SentRequest } from '../types.ts';
 import { formEntries } from '../schema/wire.ts';
+import { whyNoConnection } from '../network.ts';
 import { credentialsFor, inDoubleQuotes, secretsOf } from './credentials.ts';
 import { redactText } from './redact.ts';
 
@@ -98,6 +99,6 @@ export async function send(request: SentRequest, { timeoutMs, padTo, signal }: S
     const { code, message } = error as { code?: string; message: string };
     if (timeout.aborted) return { request, error: { kind: 'timeout', message: `No answer within ${timeoutMs / 1000} seconds` } };
     if (code === 'UND_ERR_INVALID_ARG' || code === 'ERR_INVALID_URL' || code === 'UND_ERR_NOT_SUPPORTED') return { request, error: { kind: 'not-sent', message } };
-    return { request, error: { kind: 'network', message: code && !message.includes(code) ? `${message} (${code})` : message || code || 'The connection failed' } };
+    return { request, error: { kind: 'network', message: whyNoConnection(error) } };
   }
 }

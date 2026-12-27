@@ -10,6 +10,7 @@ import { toJunit } from '../reporter/junit.ts';
 import { PATTERNS_TITLE, patternCount, patterns } from '../reporter/patterns.ts';
 import { findLatex, LatexError, toPdf } from '../reporter/pdf.ts';
 import { exitCode, type FailOn } from '../reporter/summary.ts';
+import { roughly, Timing } from '../timing.ts';
 import { METHODS, type Credentials, type EarlierScan, type Method, type Plan, type ScanEvent, type ScanOptions, type ScanResult } from '../types.ts';
 import { startUi } from '../server/index.ts';
 import { looksLikeProduction } from './safety.ts';
@@ -165,19 +166,25 @@ async function guardProduction(baseUrl: string, confirmed: boolean, io: Io): Pro
   return !io.signal?.aborted;
 }
 
-function progress(io: Io): (event: ScanEvent) => void {
+const pace = (cases: number, rate: number): string => `${roughly(cases / rate)} at ${rate} a second`;
+
+function progress(io: Io, rate: number): (event: ScanEvent) => void {
   let endpoints = 0;
   let done = 0;
-  let cases = 0;
+  const timing = new Timing();
   return (event) => {
-    if (event.type === 'started') endpoints = event.endpoints.length;
+    timing.add(event, Date.now());
+    if (event.type === 'started') {
+      endpoints = event.endpoints.length;
+      if (timing.total / rate >= 60) io.err(`${count(timing.total, 'request')} to send, which takes ${pace(timing.total, rate)}. --rate changes the speed.\n`);
+    }
     if (event.type === 'endpoint') {
       done++;
       if (!io.interactive) io.err(`[${done}/${endpoints}] ${safe(event.id)}${event.plannedCases ? `, ${count(event.plannedCases, 'case')}` : ', skipped'}\n`);
     }
-    if (event.type === 'case') cases++;
     if (event.type === 'cleaning' && !io.interactive) io.err(`Removing ${count(event.records, 'test record')}\n`);
-    if (io.interactive && event.type !== 'started') io.err(`\r\u001b[K${event.type === 'finished' ? '' : event.type === 'cleaning' ? `Removing ${count(event.records, 'test record')}` : `Endpoint ${done} of ${endpoints}, ${count(cases, 'request')} judged`}`);
+    const left = timing.left(Date.now());
+    if (io.interactive && event.type !== 'started') io.err(`\r\u001b[K${event.type === 'finished' ? '' : event.type === 'cleaning' ? `Removing ${count(event.records, 'test record')}` : `Endpoint ${done} of ${endpoints}, ${count(timing.judged, 'request')} judged${left && `, ${left}`}`}`);
   };
 }
 
@@ -201,14 +208,14 @@ function printResult(result: ScanResult, reportDir: string, others: string[], pa
   return lines.join('\n');
 }
 
-function printPlan({ endpoints }: Plan): string {
+function printPlan({ endpoints }: Plan, rate: number): string {
   const total = endpoints.reduce((n, e) => n + e.cases.length, 0);
   const lines = endpoints.flatMap((e) => {
     if (e.skipped) return [`${e.id}`, `  skipped: ${e.skipped}`, ''];
     const note = e.cases[0]?.note;
     return [`${e.id}, ${count(e.cases.length, 'request')}${e.omitted ? `, ${e.omitted} left out` : ''}`, ...(note ? [`  ${note}`] : []), ...e.cases.map((c) => `  ${c.request.method.padEnd(6)} ${c.request.url}${c.request.body === undefined ? '' : ` ${c.request.body.length > 100 ? `${c.request.body.slice(0, 100)}…` : c.request.body}`}  (${c.name})`), ''];
   });
-  return [...lines, `${count(total, 'request')} planned. Nothing was sent to the API.`, ''].join('\n');
+  return [...lines, `${count(total, 'request')} planned${total / rate >= 60 ? `, which takes ${pace(total, rate)}` : ''}. Nothing was sent to the API.`, ''].join('\n');
 }
 
 /** Runs one command and returns the exit code: 0 fine, 1 failures found, 2 the command could not do its job. */
@@ -260,7 +267,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       if (flags.dryRun) {
         const planned = await plan(options);
         const { document: _document, ...api } = planned.api;
-        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : safe(printPlan(planned) + (options.cleanUp ? 'A real scan also deletes the records it made.\n' : '')));
+        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : safe(printPlan(planned, options.rate) + (options.cleanUp ? 'A real scan also deletes the records it made.\n' : '')));
         return;
       }
       if (!options.baseUrl) throw new UsageError('No base URL was given, so there is nothing to test.', 'Pass the address of the API to test, for example --base-url http://localhost:3000');
@@ -269,7 +276,7 @@ export async function main(args: string[], io: Io): Promise<number> {
         return;
       }
       if (flags.pdf) findLatex(io.env);
-      const result = await scan(options, progress(io), io.signal);
+      const result = await scan(options, progress(io, options.rate), io.signal);
       if (earlier && (flags.compare || flags.retest || isComparable(earlier, result))) result.comparison = compare(earlier, result);
       const reports = buildReports(result);
       // The full report stays, so that the next retest starts from it again.

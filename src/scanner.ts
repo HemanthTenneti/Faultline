@@ -1,13 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import { connect } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CaseList } from './cases.ts';
 import { buildBaseline, type BaselineOptions } from './generator/baseline.ts';
 import { createContext, looksLikeId, typeOf } from './generator/context.ts';
-import { generateCases } from './generator/index.ts';
-import { caseKey, failedCases } from './compare.ts';
 import { judge } from './judge/index.ts';
 import { expectedFor, explain } from './judge/explain.ts';
-import { allows, isRead, pathMethods, skipReason, type Prepared } from './prepare.ts';
+import { allows, isRead, skipReason, type Prepared } from './prepare.ts';
 import { summarise } from './reporter/summary.ts';
 import { hasCredentials, secretsOf } from './runner/credentials.ts';
 import { buildRequest, send, type BuiltRequest } from './runner/http.ts';
@@ -48,8 +47,7 @@ export class Scanner {
   /** Keeps values of separate scans apart: "f" and three random hex digits. */
   readonly #tag = `f${randomBytes(2).toString('hex').slice(1)}`;
   readonly #states: State[];
-  /** Set for a retest: the only cases to send. */
-  readonly #again: Set<string> | undefined;
+  readonly #cases: CaseList;
   /** Endpoints that are only used to create records. */
   readonly #setup: State[];
   /** Creates that were accepted, or may have been, without showing which record they made. */
@@ -77,13 +75,13 @@ export class Scanner {
     const toState = (endpoint: Endpoint): State => ({ endpoint, reported: new Set<string>(), result: { endpoint, baseline: 'skipped', cases: [], omittedCases: 0 } });
     this.#states = prepared.endpoints.map(toState);
     this.#setup = prepared.setup.map(toState);
-    this.#again = options.retest && failedCases(options.retest);
+    this.#cases = new CaseList(prepared, options);
   }
 
   async run(): Promise<ScanResult> {
     const startedAt = new Date();
     const { api, notTested } = this.#prepared;
-    this.#emit({ type: 'started', endpoints: this.#states.map((s) => s.endpoint.id) });
+    this.#emit({ type: 'started', endpoints: this.#states.map((s) => s.endpoint.id), cases: await this.#cases.count() });
     let stoppedEarly: string | undefined;
     const later: { state: State; cases: TestCase[] }[] = [];
     const setup: TestData['setup'] = [];
@@ -229,13 +227,11 @@ export class Scanner {
       }
     }
 
-    const { cases: possible, omitted } = generateCases(endpoint, testCase.request, { registry: this.#prepared.registry, pathMethods: pathMethods(this.#prepared, endpoint, this.#options), otherIds: this.#options.otherIds, maxCases: this.#options.maxCases });
-    const again = this.#again;
-    const cases = again ? possible.filter((c) => again.has(caseKey(endpoint.id, c))) : possible;
+    const { cases, omitted } = this.#cases.of(endpoint, testCase.request);
     const dead = !status || status >= 500;
     const auth = dead ? [] : cases.filter((c) => c.generator === 'auth');
-    const now = dead || refused ? [] : cases.filter((c) => c.generator !== 'auth' && allows(c.request.method, this.#options));
-    result.omittedCases = dead || refused || again ? 0 : omitted;
+    const now = dead || refused ? [] : cases.filter((c) => c.generator !== 'auth');
+    result.omittedCases = dead || refused ? 0 : omitted;
     this.#emit({ type: 'endpoint', id: endpoint.id, plannedCases: 1 + now.length + auth.length });
     this.#record(state, outcome);
 
@@ -422,7 +418,7 @@ export class Scanner {
     if (!state.result.cases.includes(result)) state.result.cases.push(result);
     // Only the first request that failed says something. The rest met an API that was already down.
     for (const each of this.#silent) this.#withdraw(each.result, 'no-response', 'The API had stopped answering.');
-    if (!this.#everAnswered) throw new Stopped(`Could not reach the API at ${this.#options.baseUrl} (${exchange.error?.message ?? 'no answer'}).`);
+    if (!this.#everAnswered) throw new Stopped(`Could not reach the API at ${this.#options.baseUrl}. ${exchange.error?.message ?? 'No answer'}.`);
     const first = this.#silent[0]!;
     first.result.findings = [{ kind: 'api-down', severity: 'high', status: 'needs-review', explanation: explain('api-down', first.testCase, first.state.endpoint, 0), expected: expectedFor('no-crash') }];
     first.result.outcome = 'fail';

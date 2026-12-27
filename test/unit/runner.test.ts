@@ -4,9 +4,22 @@ import { afterEach, describe, expect, test, vi } from 'vitest';
 import { credentialsFor, secretsOf } from '../../src/runner/credentials.ts';
 import { buildRequest, send } from '../../src/runner/http.ts';
 import { RateLimiter } from '../../src/runner/rate-limiter.ts';
+import { whyNoConnection } from '../../src/network.ts';
 import { redactText, redactResponse } from '../../src/runner/redact.ts';
 import { ResourcePool } from '../../src/runner/resource-pool.ts';
 import type { Endpoint, Method, RequestPlan, SecurityScheme } from '../../src/types.ts';
+
+test('connection problems are said in words', async () => {
+  // Nothing listens on port 1. "localhost" is two addresses, and that error has no message of its own.
+  for (const host of ['127.0.0.1', 'localhost']) {
+    const { error } = await send({ method: 'GET', url: `http://${host}:1/`, headers: {} }, { timeoutMs: 2000 });
+    expect(error).toEqual({ kind: 'network', message: 'Nothing is listening at this address (ECONNREFUSED)' });
+  }
+  expect(whyNoConnection(Object.assign(new Error('getaddrinfo ENOTFOUND x.invalid'), { code: 'ENOTFOUND' }))).toBe('There is no server with this name (ENOTFOUND)');
+  expect(whyNoConnection(Object.assign(new Error('self-signed certificate'), { code: 'DEPTH_ZERO_SELF_SIGNED_CERT' }))).toBe('Its security certificate is not trusted: self-signed certificate');
+  expect(whyNoConnection(Object.assign(new Error('odd'), { code: 'EODD' }))).toBe('odd (EODD)');
+  expect(whyNoConnection(new Error(''))).toBe('The connection failed');
+});
 
 let server: Server | undefined;
 afterEach(() => {

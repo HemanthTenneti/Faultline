@@ -1,5 +1,6 @@
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import type { DocsInput, Method, ScanOptions } from '../../../src/types.ts';
+import { roughly } from '../../../src/timing.ts';
 import { plan } from '../api.ts';
 import { Problem } from '../Problem.tsx';
 import { documentedServer, isChosen, isProduction, methodOf, methodsOf, toOptions, withChange, type Problems, type Settings } from '../settings.ts';
@@ -213,7 +214,7 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
       </aside>
 
       <dialog ref={dialog} aria-labelledby="preview-title" onClose={() => setPreview(undefined)}>
-        {preview ? <Preview plan={preview} onClose={() => dialog.current?.close()} /> : null}
+        {preview ? <Preview plan={preview} rate={Number(settings.rate)} onClose={() => dialog.current?.close()} /> : null}
       </dialog>
     </form>
   );
@@ -263,11 +264,12 @@ const EndpointRow = memo(function EndpointRow({ endpoint: { id, summary, unsuppo
   );
 });
 
-function Preview({ plan: { endpoints }, onClose }: { plan: Planned; onClose: () => void }) {
+function Preview({ plan: { endpoints }, rate, onClose }: { plan: Planned; rate: number; onClose: () => void }) {
   const total = endpoints.reduce((sum, e) => sum + e.cases.length, 0);
   return (
     <>
       <h2 id="preview-title">{count(total, 'request')} planned</h2>
+      <p>{`This takes ${roughly(total / rate)} at ${rate} a second.`}</p>
       <p className="quiet">Nothing has been sent. A scan may send a few more, to look up IDs, repeat a crash or delete its own records.</p>
       <div className="scroll" tabIndex={0} role="group" aria-label="Planned requests">
         {endpoints.map((e) => (e.skipped ? <p key={e.id}><span className="id">{e.id}</span> <span className="quiet">Skipped. {e.skipped}</span></p> : <PlannedEndpoint key={e.id} endpoint={e} />))}

@@ -237,7 +237,7 @@ describe('choosing what to send', () => {
     const { baseUrl } = await api(usersApi().handler);
     const events: ScanEvent[] = [];
     const result = await run(spec(users), baseUrl, {}, (e) => events.push(e));
-    expect(events[0]).toEqual({ type: 'started', endpoints: result.endpoints.map((e) => e.endpoint.id) });
+    expect(events[0]).toMatchObject({ type: 'started', endpoints: result.endpoints.map((e) => e.endpoint.id) });
     expect(events.at(-1)).toEqual({ type: 'finished', result });
     const cases = events.filter((e) => e.type === 'case').length;
     expect(cases).toBe(result.summary.casesRun);

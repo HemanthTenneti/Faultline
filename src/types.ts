@@ -240,7 +240,8 @@ export interface ScanResult {
 }
 
 export type ScanEvent =
-  | { type: 'started'; endpoints: string[] }
+  /** `cases` holds, for each endpoint, how many are expected. The endpoint event has the real number. */
+  | { type: 'started'; endpoints: string[]; cases: number[] }
   | { type: 'endpoint'; id: string; plannedCases: number }
   | { type: 'case'; endpointId: string; result: CaseResult }
   | { type: 'cleaning'; records: number }

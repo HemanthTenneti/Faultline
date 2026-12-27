@@ -1,8 +1,7 @@
-import { caseKey, failedCases } from './compare.ts';
+import { CaseList } from './cases.ts';
 import { buildBaseline } from './generator/baseline.ts';
-import { generateCases } from './generator/index.ts';
 import { loadApi } from './loader/index.ts';
-import { allows, isRead, pathMethods, prepare, skipReason } from './prepare.ts';
+import { isRead, prepare, skipReason } from './prepare.ts';
 import { buildRequest } from './runner/http.ts';
 import { Scanner, type Sleep } from './scanner.ts';
 import { fill } from './schema/sample.ts';
@@ -17,7 +16,7 @@ export const inspect = (docs: DocsInput): Promise<ApiModel> => loadApi(docs);
 /** Lists every request a scan would send, without sending any. */
 export async function plan(options: ScanOptions): Promise<Plan> {
   const prepared = await prepare(options);
-  const again = options.retest && failedCases(options.retest);
+  const list = new CaseList(prepared, options);
   let n = 0;
   const show = (endpoint: Endpoint, name: string, generator: string, request: RequestPlan, note?: string) => {
     const { shown, curl } = buildRequest(fill(request, ++n), endpoint, options.baseUrl, options.credentials);
@@ -33,10 +32,9 @@ export async function plan(options: ScanOptions): Promise<Plan> {
     if (skipped) return { id: endpoint.id, skipped, omitted: 0, cases: [] };
     const built = buildBaseline(endpoint, prepared.registry);
     if ('reason' in built) return { id: endpoint.id, skipped: built.reason, omitted: 0, cases: [] };
-    const { cases, omitted } = generateCases(endpoint, built.plan, { registry: prepared.registry, pathMethods: pathMethods(prepared, endpoint, options), otherIds: options.otherIds, maxCases: options.maxCases });
+    const { cases, omitted } = list.of(endpoint, built.plan);
     const note = !endpoint.path.includes('{') ? undefined : isRead(endpoint.method) ? 'The ID is an example. A real scan uses one it finds in the API.' : 'The ID is an example. A real scan uses a record it made itself, or one given with --param.';
-    const sent = cases.filter((c) => allows(c.request.method, options) && (!again || again.has(caseKey(endpoint.id, c))));
-    return { id: endpoint.id, omitted: again ? 0 : omitted, cases: [show(endpoint, 'valid request', 'baseline', built.plan, note), ...sent.map((c) => show(endpoint, c.name, c.generator, c.request, note))] };
+    return { id: endpoint.id, omitted, cases: [show(endpoint, 'valid request', 'baseline', built.plan, note), ...cases.map((c) => show(endpoint, c.name, c.generator, c.request, note))] };
   });
   return { api: prepared.api, endpoints: [...setup, ...endpoints] };
 }

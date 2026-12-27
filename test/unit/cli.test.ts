@@ -97,6 +97,13 @@ describe('scan', () => {
     expect((await cli(['scan', spec(), '--dry-run'])).code).toBe(2);
   });
 
+  test('says how long a slow scan will take, before it starts and in a dry run', async () => {
+    const url = await serve();
+    expect((await cli(['scan', spec(), '--base-url', url, '--dry-run', '--rate', '0.01'])).out).toMatch(/\d+ requests planned, which takes about \d+ min at 0\.01 a second/);
+    expect((await cli(['scan', spec(), '--base-url', url, '--dry-run'])).out).toMatch(/requests planned\. Nothing/);
+    expect((await cli(['scan', spec(), '--base-url', url, '--rate', '1000'])).err).not.toContain('a second');
+  });
+
   test('an address that looks like production is refused without a terminal, unless --yes is given', async () => {
     const refused = await cli(['scan', spec(), '--base-url', 'https://api.example.invalid']);
     expect(refused.code).toBe(2);

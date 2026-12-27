@@ -3,6 +3,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { BlockList, isIP } from 'node:net';
 import { resolve } from 'node:path';
 import { Agent, request } from 'undici';
+import { whyNoConnection } from '../network.ts';
 
 const MAX_BYTES = 20 * 1024 * 1024;
 /** Pages saved from a browser are large. The browser interface allows about as much. */
@@ -139,7 +140,7 @@ export class DocsFetcher {
       return await request(target, { dispatcher: this.#agent, headers: { accept: 'application/json, application/yaml, text/html, */*', 'user-agent': 'faultline' } });
     } catch (error) {
       if (error instanceof LoaderError) throw error;
-      throw new LoaderError(`Could not open ${target.href}: ${(error as Error).message || (error as { code?: string }).code}.`, 'Check the address and your connection.');
+      throw new LoaderError(`Could not open ${target.href}. ${whyNoConnection(error)}.`, 'Check the address and your connection.');
     }
   }
 
