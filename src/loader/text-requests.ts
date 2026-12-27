@@ -1,7 +1,7 @@
 import { METHODS } from '../types.ts';
 import { brunoBody, schemeFor } from './collections.ts';
-import { readCurl } from './examples.ts';
-import { slotName, type ExampleRequest, type Examples, type Pair } from './requests.ts';
+import { readCurl, slotName } from './examples.ts';
+import type { ExampleRequest, Examples, Pair } from './requests.ts';
 
 const METHOD = `(?:${METHODS.join('|')})`;
 /** Text without spaces, except inside `{{ … }}`. */

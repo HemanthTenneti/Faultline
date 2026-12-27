@@ -1,9 +1,10 @@
 import { basename } from 'node:path';
 import { isSecretHeader, isSecretName } from '../runner/redact.ts';
-import { METHODS, type ApiModel, type Endpoint, type Method, type Param, type RequestBody, type Schema, type SecurityScheme } from '../types.ts';
-import { generalisePath, shape } from './examples.ts';
+import { METHODS, type ApiModel, type Endpoint, type Method, type Param, type RequestBody, type SecurityScheme } from '../types.ts';
+import { decoded, FORM, fromForm, generalisePath, hasSlot, learn, LEFT_OUT, looksSecret, looseJson, merge, shape, SLOT, slotName, typed, type Pair } from './examples.ts';
 
-export type Pair = [name: string, value: string];
+export type { Pair } from './examples.ts';
+
 
 /** One request from a Postman collection, a recording or a similar file. Any text may hold `{{variables}}`. */
 export interface ExampleRequest {
@@ -30,122 +31,9 @@ export interface Examples {
   warnings?: string[];
 }
 
-const FORM = 'application/x-www-form-urlencoded';
-const SLOT = /\{\{\s*([^{}]*?)\s*\}\}|\{%[\s\S]*?%\}/g;
-const hasSlot = (text: string): boolean => text.search(SLOT) >= 0;
-/** `_.ids.paper`, `_['paper']` and `addPaper.response.body.id` as a plain name. */
-export const slotName = (inside = ''): string => {
-  const path = inside.replace(/^\s*_\s*(?=[.[])/, '').replace(/^process\.env\./, '').replace(/\[\s*['"]?([^\]'"]*)['"]?\s*\]/g, '.$1').replace(/^[.$]+/, '');
-  const name = /\.response\./.test(path) ? path.split('.').at(-1)! : path;
-  return name.trim().replace(/\W+/g, '_').replace(/^_+|_+$/g, '') || 'value';
-};
-
 const LOGIN_QUERY = /^(?:key|auth|sig|signature|appid)$/i;
-/** Tokens are recognised by their shape too, because they turn up under ordinary names. */
-const looksSecret = (value: string): boolean => /\beyJ[\w-]{8,}|^(?:sk|pk|rk|gh[a-z]|github_pat|xox[a-z]|AKIA|AIza)[-_\w]{12,}/.test(value);
 const isLongToken = (part: string): boolean => part.length >= 20 && /\d/.test(part) && /[A-Za-z]/.test(part) && /^[\w.~-]+$/.test(part) && !/^[a-z]+(?:[-_.][a-z0-9]+)+$/.test(part);
 const NOISE = /^(?::|sec-|accept(?:-|$)|if-|access-control-|x-client-data$|x-(?:csrf|xsrf)|(?:content-(?:type|length)|host|origin|referer|user-agent|connection|cache-control|pragma|priority|dnt|te|upgrade-insecure-requests|authorization|proxy-authorization|cookie|traceparent|tracestate|postman-token)$)/i;
-
-const decoded = (text: string): string => {
-  try {
-    return decodeURIComponent(text.replaceAll('+', ' '));
-  } catch {
-    return text;
-  }
-};
-
-/** The value a text in a URL or form stands for. */
-function typed(text: string): { schema: Schema; value: unknown } {
-  if (/^-?(?:0|[1-9]\d{0,14})$/.test(text)) return { schema: { type: 'integer' }, value: Number(text) };
-  if (/^-?(?:0|[1-9]\d{0,14})\.\d{1,10}$/.test(text)) return { schema: { type: 'number' }, value: Number(text) };
-  if (text === 'true' || text === 'false') return { schema: { type: 'boolean' }, value: text === 'true' };
-  return { schema: { type: 'string' }, value: text };
-}
-
-/** Where the value of an example has to be left out: it is a secret, or a variable nobody gave a value. */
-const LEFT_OUT = Symbol('left out');
-const UNQUOTED = '\u0000slot';
-type Json = Record<string, unknown>;
-
-/** Learns the types of a value, and returns the value without its secrets and variables. */
-function learn(value: unknown, name: string, isSecret = false): { schema: Schema; example: unknown } {
-  const secret = isSecret || isSecretName(name);
-  if (value === UNQUOTED) return { schema: { type: 'integer' }, example: LEFT_OUT };
-  if (typeof value === 'string') {
-    const isSlot = hasSlot(value);
-    const isEmail = /e-?mail/i.test(isSlot ? `${value} ${name}` : '') || /^[^\s@{}]+@[^\s@{}]+\.[a-z]{2,}$/i.test(value);
-    return { schema: { type: 'string', ...(isEmail ? { format: 'email' } : {}) }, example: isSlot || secret || looksSecret(value) ? LEFT_OUT : value };
-  }
-  if (value === null) return { schema: {}, example: null };
-  if (Array.isArray(value)) {
-    const items = value.map((item) => learn(item, name, secret));
-    const kept = items.map((item) => item.example).filter((item) => item !== LEFT_OUT);
-    return { schema: { type: 'array', ...(items.length ? { items: items.map((item) => item.schema).reduce(merge) } : {}) }, example: kept };
-  }
-  if (typeof value === 'object') {
-    const fields = Object.entries(value).map(([key, child]) => [key, learn(child, key, secret)] as const);
-    return {
-      schema: { type: 'object', properties: Object.fromEntries(fields.map(([key, { schema }]) => [key, schema])) },
-      example: Object.fromEntries(fields.filter(([, { example }]) => example !== LEFT_OUT).map(([key, { example }]) => [key, example])),
-    };
-  }
-  return { schema: { type: typeof value === 'number' ? (Number.isInteger(value) ? 'integer' : 'number') : typeof value }, example: secret ? LEFT_OUT : value };
-}
-
-/** One schema for two examples of the same thing. */
-function merge(a: Schema, b: Schema): Schema {
-  const [one, two] = [a as Json, b as Json];
-  if (!Object.keys(one).length) return two;
-  if (!Object.keys(two).length) return one;
-  if (one.type === 'object' && two.type === 'object') {
-    const properties = new Map(Object.entries((one.properties ?? {}) as Record<string, Schema>));
-    for (const [key, schema] of Object.entries((two.properties ?? {}) as Record<string, Schema>)) properties.set(key, properties.has(key) ? merge(properties.get(key)!, schema) : schema);
-    return { type: 'object', properties: Object.fromEntries(properties) };
-  }
-  if (one.type === 'array' && two.type === 'array') return { type: 'array', ...(one.items || two.items ? { items: merge((one.items ?? {}) as Schema, (two.items ?? {}) as Schema) } : {}) };
-  if (one.type === two.type) return one.format === two.format ? one : { type: one.type };
-  const types = [...new Set([one.type, two.type].flat() as string[])];
-  // The parts of an object or list cannot be described together with other types here.
-  if (types.includes('object') || types.includes('array')) return {};
-  return { type: types.includes('number') && types.includes('integer') && types.length === 2 ? 'number' : types };
-}
-
-/** Reads JSON as people write it in request files: with comments, trailing commas and `{{variables}}` outside quotes. */
-export function looseJson(text: string): unknown {
-  const out: string[] = [];
-  // One pass, so that text with thousands of unclosed quotes or comments stays quick.
-  for (let i = 0; i < text.length; ) {
-    const two = text.slice(i, i + 2);
-    let end = i + 1;
-    if (text[i] === '"') {
-      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
-      out.push(text.slice(i, ++end));
-    } else if (two === '//' || two === '/*') {
-      const close = text.indexOf(two === '//' ? '\n' : '*/', i + 2);
-      if (close < 0 && two === '/*') return undefined;
-      end = close < 0 ? text.length : two === '//' ? close : close + 2;
-    } else if (two === '{{' || two === '{%') {
-      const close = text.indexOf(two === '{{' ? '}}' : '%}', i + 2);
-      if (close < 0) return undefined;
-      out.push(JSON.stringify(UNQUOTED));
-      end = close + 2;
-    } else if (/\s/.test(text[i]!)) {
-      if (out.at(-1) !== ' ') out.push(' ');
-    } else {
-      if (text[i] === '}' || text[i] === ']') {
-        if (out.at(-1) === ' ') out.pop();
-        if (out.at(-1) === ',') out.pop();
-      }
-      out.push(text[i]!);
-    }
-    i = end;
-  }
-  try {
-    return JSON.parse(out.join(''));
-  } catch {
-    return undefined;
-  }
-}
 
 function toBody({ type = '', text, fields }: NonNullable<ExampleRequest['body']>): RequestBody | { unsupported: string } | undefined {
   const mediaType = type.split(';')[0]!.trim().toLowerCase();
@@ -157,9 +45,7 @@ function toBody({ type = '', text, fields }: NonNullable<ExampleRequest['body']>
     return { required: false, mediaType: mediaType || 'application/json', schema, ...(example === LEFT_OUT ? {} : { example }) };
   }
   if (mediaType !== FORM) return { unsupported: `It takes a ${mediaType || 'plain text'} body, which Faultline cannot build.` };
-  const pairs = fields ?? text!.replace(/\s*\n\s*/g, '').split('&').filter(Boolean).map((part): Pair => [decoded(part.split('=')[0]!), decoded(part.split('=').slice(1).join('='))]);
-  const { schema, example } = learn(Object.fromEntries(pairs.map(([name, field]) => [name, typed(field).value])), '');
-  return { required: false, mediaType: FORM, schema, example };
+  return { required: false, mediaType: FORM, ...fromForm(fields ?? text!) };
 }
 
 const isIdLike = (value: string): boolean => /^\d+$|^[0-9a-f-]{16,}$/i.test(value);

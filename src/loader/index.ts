@@ -2,6 +2,7 @@ import type { ApiModel, DocsInput } from '../types.ts';
 import { findSpec } from './discover.ts';
 import { extractFromHtml } from './html.ts';
 import { readBrunoJson, readHar, readInsomnia, readPostman } from './collections.ts';
+import { extractFromMarkdown } from './markdown.ts';
 import { parseSpec, parseText, toModel } from './openapi.ts';
 import { modelFromRequests, type Examples } from './requests.ts';
 import { DocsFetcher, isUrl, LoaderError, readLocalFile, SAVE_PAGE, type SourceText } from './source.ts';
@@ -36,7 +37,14 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
     throw new LoaderError(`There are no requests Faultline can test in this file. It was understood by ${examples.foundBy}.`, api.warnings.join(' '));
   }
 
-  if (!/<(!doctype|html|body|div|h1|p|script|title)\b/i.test(source.text)) throw unknownFormat(source.text);
+  const isPage = /<(!doctype|html|body|div|h1|p|script|title)\b/i.test(source.text);
+  const isMarkdown = /\.(?:md|mdx|markdown)$/i.test(source.location.replace(/[?#].*$/, ''));
+  if (isMarkdown || !/^\s*</.test(source.text)) {
+    const written = extractFromMarkdown(source.text, source.location);
+    if (written.endpoints.length) return written;
+    if (isMarkdown) throw new LoaderError('No endpoints were found in this Markdown file.', 'Faultline looks for lines such as GET /users/{id}, curl commands and tables of parameters.');
+  }
+  if (!isPage) throw unknownFormat(source.text);
 
   const found = await findSpec(source, fetcher);
   if (found) return toModel(found.document, found.source, found.foundBy, fetcher);
@@ -71,7 +79,7 @@ const OTHER_KINDS: [RegExp, string][] = [
 function unknownFormat(text: string): LoaderError {
   const other = OTHER_KINDS.find(([pattern]) => pattern.test(text))?.[1];
   if (other) return new LoaderError(other, 'If the service also has REST endpoints, use their OpenAPI file.');
-  return new LoaderError('Faultline does not know this kind of file.', 'It reads OpenAPI and Swagger files, web pages, Postman, Insomnia and Bruno collections, browser recordings (HAR), and .http, Hurl and curl files.');
+  return new LoaderError('Faultline does not know this kind of file.', 'It reads OpenAPI and Swagger files, web pages, Markdown, Postman, Insomnia and Bruno collections, browser recordings (HAR), and .http, Hurl and curl files.');
 }
 
 function read(input: DocsInput, fetcher: DocsFetcher): Promise<SourceText> {

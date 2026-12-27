@@ -292,3 +292,60 @@ describe('safety', () => {
     await expect(loadApi('./no-such-file.yaml')).rejects.toThrow(/no-such-file\.yaml/);
   });
 });
+
+describe('Markdown', () => {
+  test('finds endpoints in headings, code and tables, with their fields', async () => {
+    const api = await loadApi(fixture('docs/readme.md'));
+    expect(api).toMatchObject({ title: 'Paper shop', servers: ['http://localhost:4000'], source: { kind: 'html', foundBy: 'reading the Markdown text' } });
+    expect(api.endpoints.map((e) => e.id)).toEqual(['GET /papers', 'POST /papers', 'DELETE /papers/{id}', 'PUT /papers/{id}']);
+    expect(endpoint(api, 'GET /papers').params).toMatchObject([{ in: 'query', name: 'page', required: false, schema: { type: 'integer' } }]);
+    expect(endpoint(api, 'POST /papers').body).toMatchObject({ example: { name: 'Laid', weight: 90 } });
+    expect(endpoint(api, 'DELETE /papers/{id}')).toMatchObject({ auth: 'required', security: [[{ type: 'bearer' }]] });
+    expect(endpoint(api, 'PUT /papers/{id}').body).toMatchObject({ required: true, schema: { required: ['name'], properties: { name: { type: 'string' }, weight: { type: 'number' } } } });
+    expect(JSON.stringify(api)).not.toContain('PLANTED');
+  });
+
+  test('is recognised without a file name, and says so when it holds no endpoints', async () => {
+    const text = read('docs/readme.md');
+    expect((await loadApi({ name: 'x', text: text.slice(text.indexOf('# Paper')) })).endpoints).toHaveLength(4);
+    await expect(loadApi({ name: 'README.md', text: '# Hello\n\nNothing here.' })).rejects.toThrow(/no endpoints/i);
+  });
+
+  const markdown = (text: string) => loadApi({ name: 'api.md', text });
+
+  test('a prefix that only the example commands show becomes part of the server address', async () => {
+    const api = await markdown('## List\n`GET /papers`\n```sh\ncurl "https://x.example/api/v4/papers?page=2"\n```\n## Read\n`GET /papers/:id`\n```sh\ncurl https://x.example/api/v4/papers/3\n```\n## Admin\n`GET /admin/papers`\n```sh\ncurl -H "PRIVATE-TOKEN: abc" https://x.example/api/v4/admin/papers\n```\n');
+    expect(api.endpoints.map((e) => e.id)).toEqual(['GET /papers', 'GET /papers/{id}', 'GET /admin/papers']);
+    expect(api.servers).toEqual(['https://x.example/api/v4']);
+    expect(endpoint(api, 'GET /papers').params).toMatchObject([{ name: 'page', in: 'query' }]);
+    expect(endpoint(api, 'GET /admin/papers').security).toEqual([[{ type: 'apiKey', in: 'header', name: 'PRIVATE-TOKEN' }]]);
+  });
+
+  test('one command on a longer path is another endpoint, not a prefix', async () => {
+    const api = await markdown('`GET /papers`\n\n`GET /inks`\n\n`GET /pens`\n```sh\ncurl http://x.example/pens\ncurl http://x.example/admin/papers\n```\n');
+    expect(api.endpoints.map((e) => e.id)).toEqual(['GET /papers', 'GET /inks', 'GET /pens', 'GET /admin/papers']);
+    expect(api.servers).toEqual(['http://x.example']);
+  });
+
+  test('parameters in bullet lists and definition lists', async () => {
+    const api = await markdown('### Make a paper\n\n`POST /papers`\n\n#### Parameters\n\n- `name`: (required) the name of the paper\n- `sizes` (array of strings): sizes to make\n- `mode`: how to press it. Can be `json`\n\n#### Response\n\n- `id`: the new ID\n\n### Find papers\n\n`GET /papers`\n\n##### Query parameters\n\ncolour\n: {{<required>}} String. The colour.\n\nlimit\n: Integer. How many.\n\n### Notes\n\n- `other`: something else\n');
+    expect(endpoint(api, 'POST /papers').body!.schema).toEqual({ type: 'object', required: ['name'], properties: { name: {}, sizes: { type: 'array', items: { type: 'string' } }, mode: {} } });
+    expect(endpoint(api, 'GET /papers').params).toMatchObject([{ name: 'colour', required: true, schema: { type: 'string' } }, { name: 'limit', required: false, schema: { type: 'integer' } }]);
+  });
+
+  test('the body of a command completes the documented fields', async () => {
+    const api = await markdown('`POST /papers`\n\n| Name | Type |\n|--|--|\n| name | string |\n\n```sh\ncurl http://x.example/papers -d \'{"name": "Laid", "weight": 90}\'\n```\n');
+    expect(endpoint(api, 'POST /papers').body).toMatchObject({ schema: { properties: { name: { type: 'string' }, weight: { type: 'integer' } } }, example: { name: 'Laid', weight: 90 } });
+  });
+
+  test('a sentence under a response heading does not turn the response into a body', async () => {
+    const api = await markdown('`POST /papers`\n\n##### 200: OK\n\nThe paper was made.\n\n```json\n{"id": 1}\n```\n');
+    expect(endpoint(api, 'POST /papers').body).toBeUndefined();
+  });
+
+  test('commented JSON and hashes in paths', async () => {
+    const api = await markdown(`\`POST /papers\`\n\nRequest\n\n\`\`\`json5\n{\n  "name": "Laid", // shown to people\n  "password": "abc123",\n}\n\`\`\`\n\n\`GET /blobs/sha256:${'29fdb92e'.repeat(8)}\``);
+    expect(endpoint(api, 'POST /papers').body).toMatchObject({ schema: { properties: { password: { type: 'string' } } }, example: { name: 'Laid' } });
+    expect(api.endpoints[1]!.id).toBe('GET /blobs/{id}');
+  });
+});

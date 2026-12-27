@@ -142,7 +142,7 @@ Faultline tries these in order and uses the first that works:
    - Postman collections (v2.0 and v2.1), Insomnia exports (v4 and v5) and Bruno collections or single `.bru` files
    - `.http` and `.rest` files from VS Code, JetBrains and Visual Studio, Hurl files, and scripts with `curl` commands
    - browser recordings: in the network panel of your browser, choose "Save all as HAR"
-4. **The page itself.** It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies.
+4. **The text itself**, on a web page or in a Markdown file such as a README. It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies.
 
 Pages and example requests say less than a spec, so results from steps 3 and 4 are marked as guesses. Tokens, passwords and cookies in these files are never copied: Faultline only notes which kind of login they use. Other values, such as names, are used as test input. Run `faultline routes` first to see whether it understood the page.
 

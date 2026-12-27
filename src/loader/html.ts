@@ -1,6 +1,7 @@
 import { HTMLElement, NodeType, parse } from 'node-html-parser';
+import { isSecretHeader } from '../runner/redact.ts';
 import { METHODS, type ApiModel, type Endpoint, type Method, type Param, type Schema } from '../types.ts';
-import { generalisePath, parseJson, readCurl, schemaFromExample, shape } from './examples.ts';
+import { FORM, fromForm, generalisePath, learn, looseJson, readCurl, shape } from './examples.ts';
 
 const METHOD = `(${METHODS.join('|')})`;
 const PATH = String.raw`(?:(https?://[^/\s]+))?(/[^\s?#]*)(\?[^\s#]*)?`;
@@ -15,6 +16,8 @@ const LIMITS = /^(?:(?:max|min)(?:imum)?(?: (?:items|length))?: *-?[\d.]+[\s•�
 const MEDIA_TYPE = /^(?:application|multipart|text|image)\/[\w.+*-]+$/;
 
 const BLOCK = /^(address|article|blockquote|dd|div|dl|dt|h[1-6]|li|ol|p|section|table|tbody|td|th|thead|tr|ul)$/;
+/** What stands above a list of fields. Other lists also start with a word in code. */
+const FIELD_LIST = /param|field|argument|quer|body|option|propert|attribute|request|header/i;
 const clean = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
 /** Text as a reader sees it: blocks are separated, but "<code>/users/<b>{id}</b></code>" stays one word. */
@@ -24,6 +27,11 @@ function textOf(node: { nodeType: NodeType; text: string; childNodes: unknown[] 
   const text = element.childNodes.map(textOf).join('');
   return BLOCK.test(element.tagName?.toLowerCase() ?? '') ? `\n${text}\n` : text;
 }
+
+const parseJson = (text: string): object | undefined => {
+  const value = looseJson(text);
+  return typeof value === 'object' && value !== null ? value : undefined;
+};
 
 function schemaFromWords(words: string): Schema {
   const text = words.toLowerCase().trim();
@@ -43,7 +51,10 @@ function schemaFromWords(words: string): Schema {
   return format ? { type: 'string', format } : { type: 'string' };
 }
 
-interface Row {
+/** The type of a field whose description does not name one. */
+const UNKNOWN = '?';
+
+export interface Row {
   name: string;
   in?: string;
   type: string;
@@ -92,8 +103,26 @@ function readField(box: HTMLElement): Row | undefined {
   return { ...row, rules };
 }
 
+/** Reads "- `name` (string, required): the name", with the fields of an object in a list below it. */
+function readListItem(item: HTMLElement, prefix = ''): Row[] {
+  const box = elements(item)[0]?.tagName === 'P' ? elements(item)[0]! : item;
+  const nodes = box.childNodes.filter((node) => node.nodeType === NodeType.ELEMENT_NODE || clean(node.text));
+  const first = nodes[0] as HTMLElement | undefined;
+  if (first?.nodeType !== NodeType.ELEMENT_NODE || !/^(code|strong|b|em)$/i.test(first.tagName)) return [];
+  const name = clean(first.text).replace(/:$/, '');
+  const lists = elements(item).filter((child) => /^[uo]l$/i.test(child.tagName));
+  const about = clean(nodes.slice(1).filter((node) => !lists.includes(node as HTMLElement)).map(textOf).join(''));
+  if (!FIELD_NAME.test(name) || (about && !/^[:(\[–—-]/.test(about) && !FIELD_TYPE.test(about))) return [];
+  const start = about.slice(0, 60);
+  const words = start.replace(/\{\{.*?\}\}|\b(?:required|optional)\b/gi, '').replace(/^[\s:()[\],.–—-]+/, '');
+  const type = FIELD_TYPE.test(words) ? words.split(/[.,;:)\]]|\s[–—-]\s/)[0]! : UNKNOWN;
+  const row: Row = { name: prefix + name, type, required: /\brequired\b/i.test(start) && !/\bnot required\b/i.test(start) };
+  const inside = /object|array|list/i.test(type) ? lists.flatMap((list) => elements(list).flatMap((child) => readListItem(child, `${prefix}${name}${/array|list/i.test(type) ? '[]' : ''}.`))) : [];
+  return [row, ...inside];
+}
+
 function schemaOf(row: Row): Schema {
-  const schema = { ...(schemaFromWords(row.type) as Record<string, unknown>), ...row.rules };
+  const schema = { ...(row.type === UNKNOWN ? {} : (schemaFromWords(row.type) as Record<string, unknown>)), ...row.rules };
   if (Array.isArray(schema.enum)) {
     if (schema.type === 'integer' || schema.type === 'number') schema.enum = schema.enum.map(Number);
     // The values may be meant for the items of a list, or for only some of the types.
@@ -167,7 +196,7 @@ function readTable(table: HTMLElement, onCaption: (text: string) => void): Row[]
   });
 }
 
-class Collector {
+export class Collector {
   readonly endpoints = new Map<string, Endpoint>();
   readonly servers = new Set<string>();
   #current: Endpoint | undefined;
@@ -180,8 +209,16 @@ class Collector {
   #waiting: { rows: Row[]; label: string }[] = [];
   /** Endpoints known only from a command with a variable in place of the server, such as "$BASE/users". */
   readonly #shortened = new Set<string>();
+  /** Endpoints known only from commands. */
+  readonly #onlyCommands = new Set<string>();
+
+  get isFieldList(): boolean {
+    return FIELD_LIST.test(this.#label);
+  }
 
   label(text: string, headingLevel = 0): void {
+    // A sentence below "200: OK" still talks about the response.
+    if (!headingLevel && RESPONSE_LABEL.test(this.#label) && !/request|param|body|header|curl/i.test(text)) return;
     this.#label = text;
     if (!headingLevel) return;
     this.#headingLevel = headingLevel;
@@ -208,6 +245,45 @@ class Collector {
     }
   }
 
+  /** Some docs write "GET /users", and only the commands show that it is at "/api/v4/users". */
+  settlePrefix(): void {
+    const written = [...this.endpoints.values()].filter((e) => !this.#onlyCommands.has(e.id) && e.path !== '/');
+    for (const id of this.#onlyCommands) if (!this.endpoints.has(id)) this.#onlyCommands.delete(id);
+    const votes = new Map<string, [command: Endpoint, written: Endpoint][]>();
+    for (const id of this.#onlyCommands) {
+      const command = this.endpoints.get(id)!;
+      const [match] = written.filter((e) => e.method === command.method && shape(command.path).endsWith(shape(e.path))).sort((a, b) => b.path.length - a.path.length);
+      const prefix = match && shape(command.path).slice(0, -shape(match.path).length);
+      if (prefix && !prefix.includes('{')) votes.set(prefix, [...(votes.get(prefix) ?? []), [command, match]]);
+    }
+    const [best] = [...votes].sort((a, b) => b[1].length - a[1].length);
+    if (!best) return;
+    const [prefix, pairs] = best;
+    if ((pairs.length < 2 && !/\/(?:api|rest|v\d[\w.]*)(?=\/|$)/i.test(prefix)) || written.some((e) => e.path.startsWith(`${prefix}/`))) return;
+    for (const [command, target] of pairs) {
+      const names = [...target.path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => name!);
+      [...command.path.matchAll(/\{([^}]+)\}/g)].forEach(([, name], i) => {
+        const example = command.params.find((p) => p.in === 'path' && p.name === name)?.example;
+        const param = target.params.find((p) => p.in === 'path' && p.name === names[i]);
+        if (param && example !== undefined) param.example ??= example;
+      });
+      for (const param of command.params) if (param.in !== 'path' && !target.params.some((p) => p.in === param.in && p.name === param.name)) target.params.push(param);
+      if (command.body) target.body ??= command.body;
+      if (target.auth === 'unknown') Object.assign(target, { auth: command.auth, security: command.security });
+      this.endpoints.delete(command.id);
+      this.#onlyCommands.delete(command.id);
+    }
+    for (const id of this.#onlyCommands) {
+      const endpoint = this.endpoints.get(id)!;
+      if (!endpoint.path.startsWith(`${prefix}/`)) continue;
+      endpoint.path = endpoint.path.slice(prefix.length);
+      endpoint.id = `${endpoint.method} ${endpoint.path}`;
+    }
+    const servers = [...this.servers].map((server) => server + prefix);
+    this.servers.clear();
+    for (const server of servers) this.servers.add(server);
+  }
+
   media(type: string): void {
     const endpoint = this.#current;
     if (endpoint && !this.#between && /\b(body|request)\b/i.test(this.#label) && !/json|x-www-form-urlencoded|\*/.test(type)) endpoint.unsupported ??= `It takes a ${type} body, which Faultline cannot build.`;
@@ -230,7 +306,9 @@ class Collector {
       }
       this.endpoints.set(id, endpoint);
       if (isShortened) this.#shortened.add(id);
+      if (isCommand) this.#onlyCommands.add(id);
     }
+    if (!isCommand) this.#onlyCommands.delete(id);
     if (!isShortened) this.#shortened.delete(id);
     for (const [name, value] of new URLSearchParams(query)) this.#param(endpoint, { name, in: 'query', required: false, schema: { type: 'string' }, style: 'form', explode: true, ...(value && !/[{<$]/.test(value) ? { example: value } : {}) });
     this.#current = endpoint;
@@ -273,14 +351,18 @@ class Collector {
     }
   }
 
-  json(value: unknown): void {
+  json(value: object, isRequest = false): void {
     const endpoint = this.#current;
-    if (!endpoint || RESPONSE_LABEL.test(this.#label) || !['POST', 'PUT', 'PATCH'].includes(endpoint.method)) return;
-    const fields = (endpoint.body?.schema as { properties?: object } | undefined)?.properties;
+    if (!endpoint || (!isRequest && RESPONSE_LABEL.test(this.#label)) || !['POST', 'PUT', 'PATCH'].includes(endpoint.method)) return;
+    const fields = (endpoint.body?.schema as { properties?: Record<string, unknown> } | undefined)?.properties;
+    const { schema, example } = learn(value, '');
     // An example with other fields is more likely a response.
-    if (fields && Object.keys(fields).length && !Object.keys(value as object).every((key) => key in fields)) return;
-    if (endpoint.body) endpoint.body.example ??= value;
-    else endpoint.body = { required: false, mediaType: 'application/json', schema: schemaFromExample(value), example: value };
+    if (!isRequest && fields && Object.keys(fields).length && !Object.keys(value).every((key) => key in fields)) return;
+    if (!endpoint.body) endpoint.body = { required: false, mediaType: 'application/json', schema, example };
+    else {
+      endpoint.body.example ??= example;
+      if (fields) for (const [key, field] of Object.entries((schema as { properties?: object }).properties ?? {})) if (!Object.hasOwn(fields, key)) fields[key] = field;
+    }
   }
 
   curl(command: string): void {
@@ -289,9 +371,16 @@ class Collector {
     const url = curl.url.replace(/^(\$\w+|\$?\{\w+\}|<[^>]+>)(?=\/)/, '');
     const match = new RegExp(`^${PATH}$`).exec(url);
     if (!match) return;
-    this.endpoint(curl.method, match[1], match[2]!, match[3], true, url !== curl.url);
+    const endpoint = this.endpoint(curl.method, match[1], match[2]!, match[3], true, url !== curl.url);
+    const [name = '', login = ''] = curl.headers.find(([header]) => isSecretHeader(header) && !/^cookie$/i.test(header)) ?? [];
+    if (endpoint.auth === 'unknown' && (name || curl.hasUser)) Object.assign(endpoint, { auth: 'required', security: [[name && !/^authorization$/i.test(name) ? { type: 'apiKey', in: 'header', name } : { type: curl.hasUser || /^basic\b/i.test(login) ? 'basic' : 'bearer' }]] });
     const body = curl.body === undefined ? undefined : parseJson(curl.body);
-    if (body !== undefined) this.json(body);
+    if (body) this.json(body, true);
+    else if (curl.body && /^[\w.[\]-]+=/.test(curl.body) && ['POST', 'PUT', 'PATCH'].includes(curl.method)) {
+      const form = fromForm(curl.body);
+      if (endpoint.body) endpoint.body.mediaType = FORM;
+      else endpoint.body = { required: false, mediaType: FORM, ...form };
+    }
   }
 }
 
@@ -331,6 +420,13 @@ function visit(element: HTMLElement, out: Collector, mentions: string[]): void {
     const child = node as HTMLElement;
     const tag = child.tagName?.toLowerCase() ?? '';
     if (['script', 'style', 'noscript', 'svg', 'head'].includes(tag)) continue;
+    if (/^[uo]l$/.test(tag) && out.isFieldList) {
+      const rows = elements(child).map((item) => readListItem(item));
+      if (rows.length && rows.filter((found) => found.length).length * 2 > rows.length) {
+        out.table(rows.flat());
+        continue;
+      }
+    }
     if (tag === 'table') {
       const rows = readTable(child, (text) => out.label(text));
       if (rows.length) {
@@ -383,6 +479,7 @@ export function extractFromHtml(html: string, pageUrl: string): ApiModel {
     visit(from, found, mentions);
     found.finish();
     found.dropShortened();
+    found.settlePrefix();
     for (const mention of found.endpoints.size ? [] : mentions) {
       const match = ENDPOINT.exec(mention)!;
       found.endpoint(match[1] as Method, match[2], match[3]!, match[4]);

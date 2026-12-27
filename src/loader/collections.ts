@@ -1,5 +1,6 @@
 import type { SecurityScheme } from '../types.ts';
-import { slotName, type ExampleRequest, type Examples, type Pair } from './requests.ts';
+import { slotName } from './examples.ts';
+import type { ExampleRequest, Examples, Pair } from './requests.ts';
 
 type Json = Record<string, any>;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
