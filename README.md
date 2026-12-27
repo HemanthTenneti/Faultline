@@ -136,13 +136,19 @@ Reports contain real responses. Faultline hides credentials and fields that look
 
 Faultline tries these in order and uses the first that works:
 
-1. **A spec.** OpenAPI 3.x or Swagger 2.0, in JSON or YAML, from a file or a URL.
+1. **A spec.** OpenAPI 3.x or Swagger 2.0 in JSON or YAML, RAML 0.8 or 1.0 with the files it includes, and Google API Discovery documents. OpenAPI in `@openapi` or `@swagger` comments in code counts too.
 2. **A docs page that has a spec behind it.** It looks at the page's tags, links and scripts, then at the addresses that common frameworks use. This covers Swagger UI, Redoc, Scalar, RapiDoc and Stoplight Elements.
 3. **Example requests.** They show how the API is called, so Faultline learns the endpoints and types from them:
    - Postman collections (v2.0 and v2.1), Insomnia exports (v4 and v5) and Bruno collections or single `.bru` files
    - `.http` and `.rest` files from VS Code, JetBrains and Visual Studio, Hurl files, and scripts with `curl` commands
    - browser recordings: in the network panel of your browser, choose "Save all as HAR"
-4. **The text itself**, on a web page or in a Markdown file such as a README. It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies.
+4. **The text itself**, on a web page or in a Markdown file such as a README. It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies. API Blueprint, Sphinx (`.. http:get::`) and apiDoc (`@api {get}`) have their own rules for this, so Faultline reads them more exactly.
+
+Links to a file on GitHub, GitLab or Bitbucket work as they are. On the command line you can also give a folder, such as your project: Faultline uses the spec in it, or else puts together what it finds in comments, request files and written docs.
+
+```bash
+faultline routes .
+```
 
 Pages and example requests say less than a spec, so results from steps 3 and 4 are marked as guesses. Tokens, passwords and cookies in these files are never copied: Faultline only notes which kind of login they use. Other values, such as names, are used as test input. Run `faultline routes` first to see whether it understood the page.
 

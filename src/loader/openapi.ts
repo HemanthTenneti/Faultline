@@ -226,9 +226,10 @@ function serverUrls(document: Json, source: SourceText): string[] {
   return urls;
 }
 
-export async function toModel(original: Json, source: SourceText, foundBy: string, fetcher: DocsFetcher): Promise<ApiModel> {
-  const warnings: string[] = [];
-  const specVersion = String(original.openapi ?? original.swagger);
+/** `from` is given for a document that was converted from another format. */
+export async function toModel(original: Json, source: SourceText, foundBy: string, fetcher: DocsFetcher, from?: { version: string; warnings?: string[] }): Promise<ApiModel> {
+  const warnings: string[] = [...(from?.warnings ?? [])];
+  const specVersion = from?.version ?? String(original.openapi ?? original.swagger);
   let document = structuredClone(original);
   dropBrokenParts(document, warnings);
   document = await bundleReferences(document, source, fetcher, warnings);

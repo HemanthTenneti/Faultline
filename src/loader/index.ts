@@ -1,10 +1,15 @@
+import { stat } from 'node:fs/promises';
+import { resolve } from 'node:path';
 import type { ApiModel, DocsInput } from '../types.ts';
 import { findSpec } from './discover.ts';
 import { extractFromHtml } from './html.ts';
 import { readBrunoJson, readHar, readInsomnia, readPostman } from './collections.ts';
 import { readApiDoc, specInComments } from './code-comments.ts';
+import { convertDiscovery } from './discovery.ts';
+import { loadFolder } from './folder.ts';
 import { extractFromMarkdown } from './markdown.ts';
 import { parseSpec, parseText, toModel } from './openapi.ts';
+import { readRaml } from './raml.ts';
 import { modelFromRequests, type Examples } from './requests.ts';
 import { DocsFetcher, isUrl, LoaderError, readLocalFile, SAVE_PAGE, type SourceText } from './source.ts';
 import { readBlueprint } from './blueprint.ts';
@@ -27,9 +32,24 @@ export async function loadApi(input: DocsInput): Promise<ApiModel> {
 }
 
 async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
-  const source = await read(input, fetcher);
+  if (typeof input !== 'string' || isUrl(input) || !(await isFolder(input))) return loadSource(await read(input, fetcher), fetcher);
+  return loadFolder(resolve(input), {
+    load: (source) => loadSource(source, fetcher),
+    requests: (text) => { const found = readExamples(text); return found && 'requests' in found ? found : undefined; },
+    fromRequests: modelFromRequests,
+    fromComments: (document, source) => toModel(document, source, 'the @openapi comments in the code', fetcher),
+  });
+}
+
+const isFolder = async (path: string): Promise<boolean> => (await stat(path).catch(() => undefined))?.isDirectory() ?? false;
+
+async function loadSource(source: SourceText, fetcher: DocsFetcher): Promise<ApiModel> {
   const document = parseSpec(source.text);
   if (document) return toModel(document, source, 'given directly', fetcher);
+  const raml = await readRaml(source, fetcher);
+  if (raml) return toModel(raml.document, source, 'given directly', fetcher, raml);
+  const discovery = /"discovery#restDescription"/.test(source.text) ? convertDiscovery(parseText(source.text)) : undefined;
+  if (discovery) return toModel(discovery, source, 'given directly', fetcher, { version: 'Google Discovery' });
 
   const inComments = specInComments(source.text);
   if (inComments) return toModel(inComments, source, 'the @openapi comments in the code', fetcher);
@@ -90,7 +110,7 @@ const OTHER_KINDS: [RegExp, string][] = [
 function unknownFormat(text: string): LoaderError {
   const other = OTHER_KINDS.find(([pattern]) => pattern.test(text))?.[1];
   if (other) return new LoaderError(other, 'If the service also has REST endpoints, use their OpenAPI file.');
-  return new LoaderError('Faultline does not know this kind of file.', 'It reads OpenAPI and Swagger files, web pages, Markdown, Postman, Insomnia and Bruno collections, browser recordings (HAR), and .http, Hurl and curl files.');
+  return new LoaderError('Faultline does not know this kind of file.', 'It reads specs (OpenAPI, Swagger, RAML, Google Discovery), collections (Postman, Insomnia, Bruno), browser recordings (HAR), .http, Hurl and curl files, web pages, and written docs (Markdown, API Blueprint, Sphinx, apiDoc).');
 }
 
 function read(input: DocsInput, fetcher: DocsFetcher): Promise<SourceText> {

@@ -82,7 +82,7 @@ export function DocsStep({ onRead }: { onRead: (docs: DocsInput, api: Inspected,
             <input id="docs" type="url" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://example.com/openapi.json" value={url} onChange={(event) => setUrl(event.target.value)} aria-describedby="docs-help" />
             <button className="primary" disabled={Boolean(busy)}>Read docs</button>
           </div>
-          <p id="docs-help" className="quiet">An OpenAPI or Swagger file works best. Postman, Insomnia and Bruno collections, browser recordings (HAR), .http files and ordinary docs pages work too.</p>
+          <p id="docs-help" className="quiet">An OpenAPI, Swagger or RAML file works best. Postman, Insomnia and Bruno collections, browser recordings (HAR), Markdown files and ordinary docs pages work too, and so do links to files on GitHub.</p>
         </form>
         <div className="actions">
           <label className="button">

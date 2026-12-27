@@ -10,10 +10,10 @@ const MAX_FILE_BYTES = 45 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 5;
 
-/** A problem with the documentation, worded for the person running the tool. */
 /** What to do when only a browser can show the page. */
 export const SAVE_PAGE = 'If the page opens in your browser, save it there as "Webpage, Complete" and give Faultline the saved file.';
 
+/** A problem with the documentation, worded for the person running the tool. */
 export class LoaderError extends Error {
   readonly suggestion: string;
   constructor(message: string, suggestion = '') {
@@ -32,6 +32,17 @@ export interface SourceText {
 }
 
 export const isUrl = (value: string): boolean => /^https?:\/\//i.test(value);
+
+/** People copy the address of the page that shows a file. This is the address of the file itself. */
+export function toRawAddress(url: string): string {
+  const { hostname, pathname, search } = new URL(url);
+  const github = hostname === 'github.com' && /^\/([^/]+\/[^/]+)\/blob\/(.+)$/.exec(pathname);
+  if (github) return `https://raw.githubusercontent.com/${github[1]}/${github[2]}`;
+  if (hostname === 'gist.github.com' && /^\/[^/]+\/[0-9a-f]{20,}\/?$/.test(pathname)) return `https://gist.githubusercontent.com${pathname.replace(/\/$/, '')}/raw`;
+  if (pathname.includes('/-/blob/')) return url.replace('/-/blob/', '/-/raw/').replace(/#.*$/, '');
+  if (hostname === 'bitbucket.org' && /^\/[^/]+\/[^/]+\/src\//.test(pathname)) return `https://bitbucket.org${pathname.replace('/src/', '/raw/')}${search}`;
+  return url;
+}
 
 const privateRanges = new BlockList();
 for (const [net, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16]] as const) {
@@ -87,7 +98,8 @@ export class DocsFetcher {
   });
 
   async fetch(url: string): Promise<SourceText> {
-    let current = url;
+    if (!URL.canParse(url)) throw new LoaderError(`${url} is not a complete address.`, 'It looks like https://example.com/openapi.json.');
+    let current = toRawAddress(url);
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
       const target = new URL(current);
       const host = target.hostname.replace(/^\[|\]$/g, '');

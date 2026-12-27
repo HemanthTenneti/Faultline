@@ -37,7 +37,6 @@ Some readers of the results are not developers, so every finding needs a plain-E
 *   GraphQL, gRPC, WebSocket or SOAP.
 *   Multipart file uploads. Those endpoints are listed as skipped with the reason.
 *   Load testing, OAuth login flows, or confirming exploits. Injection and access-control probes point a person at something to check.
-*   Postman collections.
 
 ## Open Questions
 
@@ -305,7 +304,6 @@ All three formats come from one `ScanResult`. Each starts with a summary: endpoi
 ## Future Improvements
 
 *   A second set of credentials, for stronger access-control checks.
-*   A Postman collection adapter.
 
 --------------------------------------------------------------------------------
 
@@ -484,6 +482,11 @@ interface CaseResult {
 
 ### Changes made while building
 
+*   **More kinds of documentation.** The author asked for more than OpenAPI and web pages. The kinds were picked by how often they appear in public GitHub code. All of them end in the same `ApiModel`, in one of three ways:
+    *   *Converted to OpenAPI* and then treated as a spec: RAML (`raml.ts`), Google Discovery (`discovery.ts`), and `@openapi` comments (`code-comments.ts`).
+    *   *Example requests* (`requests.ts`, with readers in `collections.ts` and `text-requests.ts`): Postman, Insomnia, Bruno, HAR, `.http`, Hurl and curl. Types come from the values, `source.kind` is `requests`, and every endpoint is `guessed`. Secrets are dropped while reading, and only the login type stays. Requests to servers other than the most used one are left out, with a note.
+    *   *Written text*, which drives the same `Collector` as web pages: Markdown (`markdown.ts`, through `marked`, the one new dependency), API Blueprint (`blueprint.ts`), Sphinx (`sphinx.ts`) and apiDoc (`code-comments.ts`).
+    *   `folder.ts` picks the spec nearest to the top of a folder, or else combines comments, request files or written files. Only the command line can pass a folder. An uploaded or fetched document can never open files on the computer, RAML includes among them.
 *   **More files.** `src/generator/check.ts`, `src/schema/wire.ts`, `src/runner/redact.ts`, `src/scanner.ts`, `src/prepare.ts`, `src/cli/bin.ts`, `src/reporter/common.ts`, `src/reporter/trace.ts`, `src/server/options.ts`, `ui/src/settings.ts`, `ui/src/types.ts`, `ui/src/Problem.tsx`. Each splits off something that had grown a second use or its own tests.
 *   **Valid request.** Optional query and header parameters are left out, because filters hide records whose IDs are needed later. If it is refused with 400, 404, 409 or 422, a second attempt sends only the required fields and a third uses the documented examples word for word, with their nulls and empty lists and without the optional fields they leave out. 404 and 409 count because a made-up reference to another record is often refused that way.
 *   **Access checks are never dropped as duplicates.** The end-to-end test showed that "another user's record" can be the same request as a boundary case.

@@ -1,0 +1,82 @@
+#%RAML 1.0
+title: Paper shop
+version: v2
+baseUri: https://api.paper.example/{version}
+mediaType: application/json
+uses:
+  common: common.raml
+securitySchemes:
+  token:
+    type: OAuth 2.0
+  key:
+    type: Pass Through
+    describedBy:
+      headers:
+        X-Paper-Key: string
+securedBy: [token]
+types:
+  Paper:
+    properties:
+      name:
+        type: string
+        minLength: 2
+      weight?: integer
+      tags: string[]
+      size:
+        type: common.Size
+        required: false
+      finish:
+        enum: [matt, gloss]
+        required: false
+  HeavyPaper:
+    type: Paper
+    properties:
+      crates: { type: integer, minimum: 1 }
+  Label: string | nil
+traits:
+  paged:
+    queryParameters:
+      page: { type: integer, required: false, default: 1 }
+      limit: { type: integer, maximum: <<max>>, required: false }
+resourceTypes:
+  collection:
+    get?:
+      description: All <<resourcePathName>>
+      is: [{ paged: { max: 50 } }]
+    post?:
+      body:
+        type: <<item>>
+/papers:
+  type: { collection: { item: Paper } }
+  get:
+    displayName: List papers
+    securedBy: [null]
+  post:
+    displayName: Add a paper
+    responses:
+      201:
+        body:
+          application/json:
+            type: Paper
+  /{paperId}:
+    uriParameters:
+      paperId: { type: integer, example: 42 }
+    get:
+      securedBy: [key]
+      responses:
+        200:
+          body: Paper
+    put:
+      body:
+        application/json:
+          schema: !include paper-schema.json
+          example: '{ "name": "Laid" }'
+    /picture{ext}:
+      get:
+  /orders:
+    post:
+      body:
+        application/x-www-form-urlencoded:
+          properties:
+            paper: integer
+            note?: string

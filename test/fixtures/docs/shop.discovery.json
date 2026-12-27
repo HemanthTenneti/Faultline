@@ -1,0 +1,19 @@
+{
+  "kind": "discovery#restDescription", "name": "paper", "version": "v1", "title": "Paper API", "rootUrl": "https://paper.example/", "servicePath": "shop/v1/",
+  "auth": { "oauth2": { "scopes": { "https://paper.example/auth/shop": { "description": "All" } } } },
+  "parameters": { "alt": { "type": "string", "location": "query", "enum": ["json"] }, "key": { "type": "string", "location": "query" } },
+  "schemas": {
+    "Paper": { "id": "Paper", "type": "object", "properties": { "name": { "type": "string", "annotations": { "required": ["paper.papers.insert"] } }, "weight": { "type": "string", "format": "int64" }, "sheets": { "type": "array", "items": { "$ref": "Sheet" } }, "link": { "type": "string", "readOnly": true }, "extra": { "type": "any" } } },
+    "Sheet": { "id": "Sheet", "type": "object", "properties": { "width": { "type": "integer", "format": "int32", "minimum": "1" } } }
+  },
+  "methods": { "ping": { "id": "paper.ping", "path": "ping", "httpMethod": "GET" } },
+  "resources": {
+    "papers": {
+      "methods": {
+        "list": { "id": "paper.papers.list", "path": "papers", "httpMethod": "GET", "description": "Lists papers.", "scopes": ["https://paper.example/auth/shop"], "parameters": { "colour": { "type": "string", "location": "query", "enum": ["white", "cream"] }, "ids": { "type": "string", "location": "query", "repeated": true }, "maxResults": { "type": "integer", "format": "uint32", "minimum": "1", "maximum": "100", "location": "query" } }, "response": { "$ref": "Paper" } },
+        "insert": { "id": "paper.papers.insert", "path": "papers", "httpMethod": "POST", "request": { "$ref": "Paper" }, "response": { "$ref": "Paper" }, "scopes": ["https://paper.example/auth/shop"] }
+      },
+      "resources": { "sheets": { "methods": { "get": { "id": "paper.papers.sheets.get", "path": "{+paper}/sheets/{sheetId}", "flatPath": "papers/{papersId}/sheets/{sheetId}", "httpMethod": "GET", "parameters": { "paper": { "type": "string", "location": "path", "required": true, "pattern": "^papers/[^/]+$" }, "sheetId": { "type": "string", "location": "path", "required": true } } } } } }
+    }
+  }
+}

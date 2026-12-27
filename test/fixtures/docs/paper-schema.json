@@ -1,0 +1,1 @@
+{ "$schema": "http://json-schema.org/draft-04/schema#", "type": "object", "required": ["name"], "properties": { "name": { "$ref": "#/definitions/Name" } }, "definitions": { "Name": { "type": "string", "maxLength": 20 } } }

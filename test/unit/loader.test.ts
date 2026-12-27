@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, test } from 'vitest';
 import { extractFromHtml } from '../../src/loader/html.ts';
 import { loadApi, LoaderError } from '../../src/loader/index.ts';
-import { assertAddressAllowed } from '../../src/loader/source.ts';
+import { assertAddressAllowed, toRawAddress } from '../../src/loader/source.ts';
 import type { ApiModel, Endpoint } from '../../src/types.ts';
 
 const fixture = (name: string) => fileURLToPath(new URL(`../fixtures/${name}`, import.meta.url));
@@ -15,6 +15,18 @@ const endpoint = (api: ApiModel, id: string): Endpoint => {
   if (!found) throw new Error(`${id} not in ${api.endpoints.map((e) => e.id).join(', ')}`);
   return found;
 };
+
+test.each([
+  ['https://github.com/paper/shop/blob/main/docs/openapi.yaml', 'https://raw.githubusercontent.com/paper/shop/main/docs/openapi.yaml'],
+  ['https://github.com/paper/shop/blob/v1/a%20b.md?plain=1#L3', 'https://raw.githubusercontent.com/paper/shop/v1/a%20b.md'],
+  ['https://gitlab.com/paper/group/shop/-/blob/main/api.json?ref_type=heads', 'https://gitlab.com/paper/group/shop/-/raw/main/api.json?ref_type=heads'],
+  ['https://bitbucket.org/paper/shop/src/main/api.json', 'https://bitbucket.org/paper/shop/raw/main/api.json'],
+  ['https://gist.github.com/paper/0123456789abcdef0123456789abcdef', 'https://gist.githubusercontent.com/paper/0123456789abcdef0123456789abcdef/raw'],
+  ['https://github.com/paper/shop', 'https://github.com/paper/shop'],
+  ['https://docs.paper.example/paper/shop/blob/main/x', 'https://docs.paper.example/paper/shop/blob/main/x'],
+])('a link to a file on a code host opens the file: %s', (link, raw) => {
+  expect(toRawAddress(link)).toBe(raw);
+});
 
 let server: Server | undefined;
 afterEach(() => server?.close());

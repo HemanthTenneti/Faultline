@@ -1,0 +1,20 @@
+#%RAML 0.8
+title: Paper shop
+baseUri: https://api.paper.example
+schemas:
+  - paper: |
+      { "type": "object", "properties": { "name": { "type": "string", "required": true } } }
+traits:
+  - secured:
+      headers:
+        X-Shop: { required: true }
+/papers:
+  is: [secured]
+  get:
+    queryParameters:
+      colour: { enum: [white, cream] }
+      page: { type: integer, required: true }
+  post:
+    body:
+      application/json:
+        schema: paper
