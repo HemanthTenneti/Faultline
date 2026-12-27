@@ -1,0 +1,11 @@
+node_modules/
+dist/
+faultline-report/
+coverage/
+*.log
+.DS_Store
+.env
+.env.*
+.remember/
+.egm/
+.claude/

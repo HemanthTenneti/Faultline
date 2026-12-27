@@ -1,0 +1,369 @@
+# Faultline
+
+*   **Author:** HemanthTenneti
+*   **Status:** In Review
+*   **Date:** 2026-12-27
+
+--------------------------------------------------------------------------------
+
+## Overview
+
+Faultline reads an API's documentation, sends each endpoint one valid request and many deliberately bad ones, and reports what broke and why. It runs as a command-line tool and as a browser interface opened with `faultline ui`. Both use the same engine and give the same results.
+
+## The Problem
+
+Most APIs are tested on the inputs their authors expected. The failures users hit come from the other inputs: a missing field, a `null`, a string where a number belongs, an ID that does not exist. Writing those tests by hand for every endpoint is slow, so it rarely happens.
+
+The documentation already lists every endpoint and the shape of its input, so the bad inputs can be worked out from it. Two things make that hard:
+
+1.  **Documentation comes in many forms.** Swagger 2.0, OpenAPI 3.0, 3.1 and 3.2 describe the same ideas differently, and many teams only publish a web page. Faultline must read all of these with ordinary parsing, without an AI model.
+2.  **A wrong accusation is costly.** If the tool reports a bug that is not there, people stop trusting it. Each case must be known to be invalid, or its result must not be called a bug.
+
+Some readers of the results are not developers, so every finding needs a plain-English sentence next to the raw request and response.
+
+## Goals
+
+*   Read OpenAPI 3.0, 3.1 and 3.2 and Swagger 2.0 from a file or URL. Given a docs page URL, find the spec behind it, and fall back to extracting endpoints from the HTML.
+*   For each endpoint, send one valid baseline request, then failure cases from twelve generators (listed under Case generator design).
+*   Judge every response against the documentation and give each finding a severity, an expected result and a one-line explanation.
+*   Write Markdown, HTML and JSON reports. Exit non-zero when confirmed high-severity failures exist.
+*   Offer the same scan in a browser interface that a non-developer can finish without a terminal command beyond `faultline ui`.
+*   Refuse to run without a base URL, limit request rate (5 per second by default), and warn when the target looks like production.
+
+## Non-Goals
+
+*   A desktop app or a Rust interface.
+*   Running a headless browser. A docs page that is empty until its JavaScript runs, and that links to no spec Faultline can find, is reported as unreadable with advice to pass the spec URL.
+*   GraphQL, gRPC, WebSocket or SOAP.
+*   Multipart file uploads. Those endpoints are listed as skipped with the reason.
+*   Load testing, OAuth login flows, or confirming exploits. Injection and access-control probes point a person at something to check.
+*   Postman collections. The loader's adapter shape leaves room for them.
+
+## Open Questions
+
+None.
+
+## Critical User Journeys (CUJs)
+
+1.  **Developer in CI**
+    *   **Given** an OpenAPI file and a test server, **when** they run `faultline scan openapi.yaml --base-url http://localhost:3000`, **then** three report files appear in `faultline-report/` and the exit code is 1 if a confirmed high-severity failure was found, otherwise 0.
+2.  **Cautious developer**
+    *   **Given** an unfamiliar spec, **when** they add `--dry-run`, **then** every planned request is listed and nothing is sent to the API.
+3.  **Developer with only a docs page**
+    *   **Given** a docs page URL, **when** they run `faultline routes <url>`, **then** they see which endpoints were found, how each was found, and how certain the reading is.
+4.  **Less technical user**
+    *   **Given** a running `faultline ui`, **when** they paste a docs link or drop in a file, tick the endpoints, enter the server address and press Start, **then** they watch progress and read results grouped by severity, and can download the same three report files.
+5.  **Curious user**
+    *   **Given** no API at all, **when** they press "Try the sample API", **then** Faultline starts the bundled buggy API on their machine and fills in the form.
+
+## Technical Plan (Architecture)
+
+One npm package in TypeScript. The engine is a library with no knowledge of terminals or browsers. The CLI and the UI server are thin callers.
+
+```text
+ docs (file | URL | HTML page)
+            |
+        [ loader ] ----> ApiModel (one internal format)
+            |
+        [ generator ] --> TestCase[]      <---- schema tools
+            |                                   (sample, mutate, validate)
+        [ runner ] -----> Exchange (request + response)
+            |
+        [ judge ] ------> Finding[]
+            |
+        [ reporter ] ---> report.md / report.html / report.json
+
+ engine.ts joins these and emits progress events
+   ^                      ^
+   |                      |
+  CLI                 UI server (127.0.0.1) <--> browser UI
+```
+
+### Folder structure
+
+```text
+src/
+  types.ts            shared types: ApiModel, Endpoint, TestCase, Exchange, Finding, ScanResult
+  engine.ts           inspect(), plan(), scan()
+  loader/             source.ts, discover.ts, openapi.ts, html.ts, index.ts
+  schema/             registry.ts, sample.ts, fields.ts
+  generator/          index.ts, context.ts, baseline.ts, generators/<one file per kind>
+  runner/             http.ts, rate-limiter.ts, credentials.ts, resource-pool.ts
+  judge/              index.ts, leaks.ts, explain.ts
+  reporter/           summary.ts, markdown.ts, html.ts, json.ts, index.ts
+  cli/                index.ts, safety.ts
+  server/             index.ts
+  sample-api/         app.ts, openapi.ts, start.ts   (Express, deliberate bugs)
+ui/                   React app, built by Vite into dist/ui
+test/                 unit/, e2e/, fixtures/
+docs/designs/         this document
+```
+
+### Reading documentation without AI
+
+Every source is converted to one `ApiModel`. Nothing after the loader knows which format the input was. The loader tries sources from most to least reliable and stops at the first that works:
+
+| Step | Source | How | Certainty |
+| :--- | :--- | :--- | :--- |
+| 1 | The input is a spec | Parse as JSON or YAML; accept if it has `openapi` or `swagger` and `paths` | `spec` |
+| 2 | A docs page that names its spec | Read the known markup of Swagger UI, swagger-ui-express, Redoc, Scalar, RapiDoc and Stoplight Elements, `<link rel="service-desc">`, links that look like spec files, and specs embedded in script tags | `spec` |
+| 3 | Usual addresses | Request a fixed list on the docs host, such as `/openapi.json`, `/swagger/v1/swagger.json`, `/v3/api-docs` | `spec` |
+| 4 | Plain HTML | Match `METHOD /path` text, method badges beside paths, curl examples, parameter tables and JSON examples | `guessed` |
+
+**Version differences** are handled by upgrading. `@scalar/openapi-parser` converts Swagger 2.0 and OpenAPI 3.0 to the 3.1 form, including `nullable`, boolean `exclusiveMinimum`, body parameters, `definitions` and `collectionFormat`. OpenAPI 3.2 documents use the same schema language. One normaliser then builds the `ApiModel`. This was checked against sample documents before writing this plan.
+
+A spec with mistakes is still used if its paths can be read; validation errors become warnings in the report. References to other files are followed. When the spec came from a URL, references may only be fetched over HTTP, so a remote document cannot make Faultline read local files.
+
+**Guessed endpoints** come from step 4. Their required flags and types may be wrong, so any finding that depends on the schema is marked "needs review". A server crash is still a confirmed failure.
+
+### Schema tools
+
+All schemas stay in the upgraded document and are compiled by Ajv (JSON Schema 2020-12, with `ajv-formats`), so circular references work. Two copies of the document are registered: one for requests, where `readOnly` properties are not required, and one for responses, where `writeOnly` properties are not required.
+
+`sample(schema)` builds one valid value: a documented example if it validates, then `default`, `const`, the first `enum` value, then a constructed value that honours type, format, length, range and pattern (patterns through `randexp`, made deterministic). `fields(endpoint)` lists every path, query, header and body field, nested ones included, with its schema and location.
+
+### Case generator design
+
+A generator proposes requests. It does not decide what is valid.
+
+```ts
+interface CaseGenerator {
+  id: string;            // "missing-required"
+  title: string;         // "Missing required fields"
+  generate(ctx: GeneratorContext): Iterable<CaseDraft>;
+}
+
+interface GeneratorContext {
+  endpoint: Endpoint;
+  baseline: RequestPlan;               // the valid request
+  fields: Field[];                     // every place input can go
+  set(field: Field, value: unknown): RequestPlan;   // baseline with one change
+  remove(field: Field): RequestPlan;
+  options: GeneratorOptions;
+}
+
+interface CaseDraft {
+  name: string;                        // "email: missing"
+  request: RequestPlan;
+  field?: Field;
+  expect?: Expectation;                // omitted for value changes
+}
+
+type Expectation = 'reject' | 'accept' | 'no-crash' | 'not-found' | 'unauthorized' | 'method-not-allowed';
+```
+
+**One change per case.** Each case is the baseline with a single difference, so a failure has one cause.
+
+**The validator decides the expectation.** If a draft has no `expect`, Faultline checks the changed request against the documented schema. Invalid becomes `reject`: a 4xx is correct and a 2xx is a validation gap. Valid becomes `no-crash`: anything but a 5xx is correct. An empty string sent to a field with no `minLength` is therefore not reported as a gap, because the documentation allows it. This rule prevents false alarms and means a new generator only has to propose values.
+
+Text parameters (path, query, header) are always strings on the wire. They are converted to the documented type before checking, so `"5"` is a valid integer and `"abc"` is not.
+
+| Generator | Proposes | Expectation |
+| :--- | :--- | :--- |
+| `missing-required` | Each required field removed | validator |
+| `unknown-fields` | One extra field in each body object | validator |
+| `null-values` | `null` in each body field | validator |
+| `wrong-types` | A value of another type | validator |
+| `empty-values` | `""`, `[]`, `{}` | validator |
+| `boundaries` | On, just below and just above each documented limit; zero, negative and huge numbers | validator; `accept` for values on the limit |
+| `bad-formats` | Invalid email, date, UUID, URI; values outside an enum; pattern breaks | validator |
+| `malformed-body` | Broken JSON, wrong Content-Type, a body padded to 2 MB, no body | `reject` |
+| `missing-resource` | IDs of the right type that do not exist | `not-found` |
+| `auth` | No credentials, an expired-looking or invalid credential, other users' IDs | `unauthorized` |
+| `injection` | SQL, NoSQL and script probes in string fields | `no-crash`, always "needs review" |
+| `wrong-method` | Methods the path does not document | `method-not-allowed` |
+
+Generators sit in an ordered array in `generator/index.ts`. Adding one means writing one file, adding it to the array and adding a test. Identical requests are sent once. Each endpoint is limited to 200 cases by default (`--max-cases`), taken in turn from each generator, and the report states how many were left out.
+
+### Running
+
+Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`, without following redirects so credentials never leave the target host. The order is chosen so that real IDs exist before they are needed: list and create endpoints first, then read, update, and delete.
+
+*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. `--param name=value` overrides it. An ID that was deleted is replaced by the next one.
+*   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials.
+*   **Throttling.** On 429, Faultline waits as told (at most 30 seconds) and retries twice, then marks the case inconclusive.
+*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. An undocumented DELETE is only probed with an ID that does not exist. `--include` and `--exclude` select endpoints.
+
+Another user's IDs come from `--other-id name=value`; a success there is a high-severity possible IDOR. Without that flag, Faultline tries neighbouring integer IDs, and a success is a medium one. Both are "needs review", because public resources look the same.
+
+### Judging
+
+| Observation | Kind | Severity | Status |
+| :--- | :--- | :--- | :--- |
+| 5xx, except 501 for a wrong method | `server-error` | high | confirmed |
+| 2xx without valid credentials where the docs require them | `auth-bypass` | high | confirmed |
+| Connection dropped or timed out while others succeed | `no-response` | medium | confirmed |
+| 2xx for invalid input | `validation-gap` | medium | confirmed |
+| Body does not match the documented schema or media type | `contract-mismatch` | medium | confirmed |
+| Stack trace, database error or server file path in the body | `leak` | medium | confirmed |
+| Baseline refused | `baseline-failed` | medium | confirmed |
+| Valid boundary value refused with 400 or 422 | `over-strict` | low | confirmed |
+| Undocumented status; 404 instead of 405; oversized body accepted | `undocumented-status`, `wrong-status`, `no-size-limit` | low | confirmed |
+| Crash, database error or unescaped script after an injection probe | `injection` | high or medium | needs review |
+| Another user's resource returned | `possible-idor` | high or medium | needs review |
+
+A finding is "confirmed" or "needs review". Only confirmed findings affect the exit code: 0 for none at or above `--fail-on` (default `high`), 1 for at least one, 2 for bad usage or an unreachable API. A schema that cannot be compiled produces a warning, never a finding.
+
+### Reports
+
+All three formats come from one `ScanResult`. Each starts with a summary: endpoints tested, cases run, failures by severity, needs review, inconclusive and skipped. Then comes one section per endpoint, with each failing case showing the request (and a curl command), the response, what was expected and the explanation. The HTML file is self-contained. JSON has a `schemaVersion`.
+
+### Browser interface
+
+`faultline ui` starts a server on `127.0.0.1`, prints its address and opens it. The React interface has four steps: choose docs, choose endpoints and settings, watch, read results. It sends the same options the CLI builds, reads progress as a stream, and keeps results in memory only.
+
+## Alternatives Considered
+
+### Alternative A: Desktop app with a Rust shell (Tauri)
+
+*   **Pros**: Opens with a double-click; no Node install.
+*   **Cons**: Three platform builds, code signing to avoid security warnings, and a bundled Node runtime because the engine is TypeScript.
+*   **Reason for Rejection**: Rejected by author: a browser interface gives the same screens with one build and no signing.
+
+### Alternative B: Pure Rust interface (egui)
+
+*   **Pros**: Small native program.
+*   **Cons**: Weaker accessibility and text layout; still needs the TypeScript engine beside it.
+*   **Reason for Rejection**: Rejected by author, for the same reasons as A plus the extra interface code.
+
+### Alternative C: Generate values with `json-schema-faker` or a property-testing library
+
+*   **Pros**: Less code; wide coverage of random inputs.
+*   **Cons**: Random cases differ between runs, are hard to name in plain English, and often change several things at once.
+*   **Reason for Rejection**: Reports need named, repeatable, single-cause cases.
+
+### Alternative D: Each generator states its own expected result
+
+*   **Pros**: No validator needed when generating.
+*   **Cons**: Every generator must re-implement schema rules such as `anyOf` and nullable unions. Each mistake becomes a false report.
+*   **Reason for Rejection**: The validator already knows the answer.
+
+### Alternative E: `@apidevtools/swagger-parser`
+
+*   **Pros**: Long-established.
+*   **Cons**: Version 13.1.0 accepts OpenAPI 3.0 and 3.1 only up to 3.1.2, has no 3.2 support and does not convert between versions.
+*   **Reason for Rejection**: Faultline would need its own Swagger 2.0 and 3.0 converters.
+
+--------------------------------------------------------------------------------
+
+## Non-Functional Requirements
+
+*   **Secrets.** Credentials can come from environment variables. They are replaced with `***` in reports, logs, progress events and echoed response bodies. Curl commands refer to the environment variable.
+*   **Local server.** A web page the user visits must not be able to drive the UI server. It binds to `127.0.0.1`, rejects unexpected `Host` and `Origin` headers, and requires a random token that is passed in the URL fragment.
+*   **Untrusted content.** Spec text and API responses are escaped in both HTML outputs. The HTML report contains no scripts.
+*   **Production guard.** A URL is treated as production unless its host is local, private, or carries a marker such as `dev`, `test`, `staging`, `qa` or `sandbox`. The CLI prints a prominent warning and waits five seconds unless `--yes` is given. The UI requires a ticked confirmation.
+*   **Limits.** Response bodies are read up to 1 MB and each request times out after 10 seconds.
+*   **Known limits.** A scan at 5 requests per second takes about 20 seconds per 100 cases. Checks that depend on business rules are out of reach. HTML extraction will miss unusual layouts.
+
+### Future Improvements
+
+*   A second set of credentials, for stronger access-control checks.
+*   A Postman collection adapter.
+
+--------------------------------------------------------------------------------
+
+## Detailed Implementation Plan
+
+Each phase ends with passing tests, a commit and a push. Node 22.19 or later; ES modules; TypeScript strict mode; Vitest.
+
+### Target Files to Create/Modify
+
+#### Phase 1: Project setup and shared types
+
+*   `package.json` (Create): name `faultline`, `bin.faultline` pointing to `dist/cli/index.js`, scripts `build`, `typecheck`, `test`, `test:unit`, `test:e2e`, `dev:ui`, and `prepare` running the build so a GitHub install works. Runtime dependencies: `@scalar/openapi-parser`, `@scalar/json-magic`, `ajv`, `ajv-formats`, `cheerio`, `commander`, `express`, `randexp`, `undici`, `yaml`. Development: `typescript`, `vitest`, `vite`, `@vitejs/plugin-react`, `react`, `react-dom`, type packages.
+*   `tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `.gitignore`, `LICENSE` (Create).
+*   `src/types.ts` (Create). Main shapes:
+
+```ts
+interface ApiModel {
+  title: string; version: string;
+  source: { kind: 'openapi' | 'html'; location: string; specVersion?: string; foundBy: string };
+  servers: string[]; endpoints: Endpoint[]; warnings: string[];
+  document: object;                     // upgraded spec, or {} for HTML
+}
+interface Endpoint {
+  id: string;                           // "POST /users"
+  method: Method; path: string; summary?: string;
+  params: Param[];                      // in: path | query | header; required; schema; style
+  body?: { required: boolean; mediaType: string; schema: Schema; example?: unknown };
+  unsupported?: string;                 // reason the endpoint is skipped
+  auth: 'required' | 'optional' | 'none' | 'unknown';
+  schemes: SecurityScheme[];
+  responses: Record<string, { mediaTypes: Record<string, Schema | undefined> }>;
+  certainty: 'spec' | 'guessed';
+}
+interface RequestPlan {
+  method: Method; path: string;
+  pathParams: Record<string, { value: string; fromPool?: boolean }>;
+  query: [string, string][]; headers: Record<string, string>;
+  body?: { kind: 'json' | 'form'; value: unknown } | { kind: 'raw'; text: string; note?: string };
+  credentials: 'valid' | 'none' | 'invalid';
+}
+interface Finding {
+  kind: FindingKind; severity: 'high' | 'medium' | 'low'; status: 'confirmed' | 'needs-review';
+  explanation: string; expected: string; evidence?: string;
+}
+interface CaseResult {
+  caseId: string; name: string; generator: string; request: SentRequest; curl: string;
+  response?: ReceivedResponse; error?: string; outcome: 'pass' | 'fail' | 'inconclusive';
+  findings: Finding[];
+}
+```
+
+#### Phase 2: Loader
+
+*   `src/loader/source.ts` (Create): `readSource(input)` returns `{ text, location, isRemote, contentType }`. 20 MB limit and 15 second timeout.
+*   `src/loader/openapi.ts` (Create): `toModel(document, location)`. Bundle references with `@scalar/json-magic` (file plugin only for local input), validate for warnings, `upgrade`, rewrite each `#/` reference to `faultline:request#/`, then build endpoints. Path-level parameters merge with operation parameters. Cookie parameters become warnings. JSON is preferred over form bodies; other media types set `unsupported`. `security: []` or an empty requirement object gives `none` or `optional`.
+*   `src/loader/discover.ts` (Create): `findSpec(html, pageUrl, fetchText)` returns the first candidate that parses as a spec, in the order of the table above. At most 25 candidates are fetched. Linked scripts named like `swagger-initializer.js` or `swagger-ui-init.js` are read too.
+*   `src/loader/html.ts` (Create): `extractFromHtml(html, pageUrl)`. Find the innermost elements whose text is `METHOD /path`, then curl commands. Convert `:id`, `<id>` and `<int:id>` to `{id}`. Assign each parameter table and JSON example to the nearest preceding endpoint. Table columns are matched by header words (name, type, required, in, description). A JSON example becomes a schema with types and no required fields.
+*   `src/loader/index.ts` (Create): `loadApi(input)` where input is a path, URL or `{ name, text }`. Errors are `LoaderError` with a plain message and a suggested next step.
+*   `test/unit/loader.test.ts`, `test/fixtures/*` (Create): one small API written in Swagger 2.0, OpenAPI 3.0, 3.1 and 3.2 must give the same endpoints; a multi-file spec; a circular schema; one HTML page per docs tool; two hand-written docs pages; a page that needs JavaScript; a remote spec that refers to a local file must not read it.
+
+#### Phase 3: Schema tools and case generator
+
+*   `src/schema/registry.ts` (Create): `SchemaRegistry` with `resolve(schema)`, `validate(schema, value, 'request' | 'response')` returning `{ valid, errors }` or `{ unknown: reason }`.
+*   `src/schema/sample.ts` (Create): `sample(schema, registry, { runTag, requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. The run tag is added to emails and unconstrained strings so that repeated runs do not collide on unique fields.
+*   `src/schema/fields.ts` (Create): `listFields(endpoint, registry)`, and immutable `setAt`/`removeAt` by JSON Pointer. Array items are represented by index 0.
+*   `src/generator/baseline.ts`, `context.ts`, `index.ts`, `generators/*.ts` (Create): as designed above. `generateCases(endpoint, baseline, options)` returns `{ cases, omitted }`.
+*   `test/unit/sample.test.ts`, `test/unit/generator.test.ts` (Create): each generator has a test of the exact cases for a small endpoint; every `reject` case fails validation; every case differs from the baseline in one place; the case limit is reported.
+
+#### Phase 4: Runner and judge
+
+*   `src/runner/rate-limiter.ts`, `http.ts`, `credentials.ts`, `resource-pool.ts` (Create). `send(plan)` returns an `Exchange` and never throws for HTTP or network errors. Credentials: explicit header name wins, then the scheme's documented location, then `Authorization` for bearer and basic and `X-API-Key` for keys. The expired-looking bearer token is a JWT whose `exp` is in 2001.
+*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. Response lookup is exact status, then range such as `4XX`, then `default`. For auth cases a 404 is inconclusive.
+*   `src/engine.ts` (Create): `inspect(input)`, `plan(options)`, `scan(options, onEvent, signal)`.
+*   `test/unit/judge.test.ts`, `test/unit/runner.test.ts` (Create): one test per row of the judging table; injection and guessed-schema findings are never confirmed, except crashes on guessed endpoints; limiter spacing with fake timers; secrets masked; redirects not followed.
+
+#### Phase 5: Reports and CLI
+
+*   `src/reporter/*.ts` (Create).
+*   `src/cli/safety.ts` (Create): `looksLikeProduction(url)`.
+*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
+*   `test/unit/reporter.test.ts`, `test/unit/safety.test.ts` (Create): escaping of hostile text, summary counts, host classification.
+
+#### Phase 6: Sample API and end-to-end test
+
+*   `src/sample-api/app.ts`, `openapi.ts`, `start.ts` (Create): users, products, orders and search. Deliberate bugs: a crash with a stack trace when `email` is missing; `age` limits not enforced; an unknown user ID gives 500; `age` returned as a string; any user can read any order; user deletion works without a token; a quote in search gives a database error; one endpoint always fails. `POST /products` is written properly and must produce no medium or high finding.
+*   `test/e2e/scan.test.ts` (Create): run the built CLI against the sample API; check exit codes, each planted bug by endpoint and kind, the clean endpoint, the three files, `--dry-run` sending nothing, and refusal without `--base-url`.
+
+#### Phase 7: Browser interface
+
+*   `src/server/index.ts` (Create): `POST /api/inspect`, `POST /api/plan`, `POST /api/scan` (streams newline-delimited JSON events; closing the request stops the scan), `POST /api/sample` and `GET /api/report/:format`. One scan at a time.
+*   `ui/index.html`, `ui/vite.config.ts`, `ui/src/*` (Create).
+*   `test/unit/server.test.ts` (Create): requests without the token, with a foreign `Host` or with a foreign `Origin` are refused.
+
+#### Phase 8: Documentation and CI
+
+*   `README.md` (Create): install, CLI and UI usage, how docs are read, reading a report, adding a generator.
+*   `.github/workflows/ci.yml` (Create): typecheck, build, unit and end-to-end tests on Node 22 and 26.
+
+### Verification Plan
+
+*   **Compilation/Build**: `npm run typecheck`, `npm run build`
+*   **Unit Tests**: `npm run test:unit`
+*   **E2E/Integration**: `npm run test:e2e`
+*   **Manual**: complete a scan of the sample API in the browser interface at 375 px and 1280 px wide, by keyboard, and check the console for errors. Run `faultline routes` on public specs in each version.
+
+--------------------------------------------------------------------------------
+
+*Drafted with EGM*
