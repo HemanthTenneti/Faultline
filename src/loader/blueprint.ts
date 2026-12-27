@@ -1,5 +1,5 @@
 import { METHODS, type ApiModel, type Endpoint, type Method } from '../types.ts';
-import { looseJson, typed } from './examples.ts';
+import { looseJson, MAX_LINE, typed } from './examples.ts';
 import { Collector, toWrittenApi, UNKNOWN, type Row } from './html.ts';
 
 const METHOD = `(${METHODS.join('|')})`;
@@ -93,7 +93,8 @@ export function readBlueprint(text: string, location: string): ApiModel | undefi
   };
 
   for (const line of text.split(/\r?\n/)) {
-    const heading = /^(#{1,6})\s+(.*?)\s*#*$/.exec(line)?.[2];
+    const isShort = line.length <= MAX_LINE;
+    const heading = !isShort ? undefined : /^(#{1,6})\s+(.*?)\s*#*$/.exec(line)?.[2];
     if (heading !== undefined) {
       flush();
       sections = [];
@@ -113,7 +114,7 @@ export function readBlueprint(text: string, location: string): ApiModel | undefi
       continue;
     }
 
-    const item = /^(\s*)[+*-]\s+(.*?)\s*$/.exec(line.replace(/\t/g, '    '));
+    const item = !isShort ? null : /^(\s*)[+*-]\s+(.*?)\s*$/.exec(line.replace(/\t/g, '    '));
     const indent = item?.[1]!.length ?? 0;
     const isContent = ['body', 'schema', 'headers'].includes(sections.at(-1)?.kind ?? '') && item && indent > sections.at(-1)!.indent + 4;
     if (!item || isContent) {

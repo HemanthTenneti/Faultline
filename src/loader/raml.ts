@@ -33,11 +33,13 @@ class Reader {
     this.#mayReadFiles = !source.isRemote;
   }
 
-  async fill(node: unknown, from: string, open: string[] = [from]): Promise<unknown> {
+  async fill(node: unknown, from: string, open: string[] = [from], depth = 0): Promise<unknown> {
+    // YAML can make a part contain itself.
+    if (depth > 200) throw new LoaderError('This RAML document is nested too deeply.');
     if (node instanceof Include) return this.include(node.path, from, open);
-    if (Array.isArray(node)) return Promise.all(node.map((item) => this.fill(item, from, open)));
+    if (Array.isArray(node)) return Promise.all(node.map((item) => this.fill(item, from, open, depth + 1)));
     if (!isObject(node)) return node;
-    return Object.fromEntries(await Promise.all(Object.entries(node).map(async ([key, value]) => [key, await this.fill(value, from, open)] as const)));
+    return Object.fromEntries(await Promise.all(Object.entries(node).map(async ([key, value]) => [key, await this.fill(value, from, open, depth + 1)] as const)));
   }
 
   async include(path: string, from: string, open: string[] = [from]): Promise<unknown> {
@@ -57,6 +59,7 @@ class Reader {
       if (!/^#%RAML/.test(text) && !/\.(?:raml|ya?ml)(?:[?#]|$)/i.test(target)) return text;
       return await this.fill(parse(text), target, [...open, target]);
     } catch (error) {
+      if (error instanceof LoaderError && /nested/.test(error.message)) throw error;
       this.warnings.push(`Could not read the included file ${path}: ${(error as Error).message}`);
       return undefined;
     }

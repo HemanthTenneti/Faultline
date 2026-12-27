@@ -1,3 +1,5 @@
+import { MAX_LINE } from './examples.ts';
+
 type Json = Record<string, any>;
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -31,6 +33,7 @@ export function convertDiscovery(source: unknown): Json | undefined {
 
   const add = (method: Json) => {
     const raw = String(method.flatPath ?? method.path ?? '');
+    if (raw.length > MAX_LINE) return;
     const path = `/${raw.replace(/\{\+?([^}]+)\}/g, '{$1}').replace(/^\//, '')}`;
     const inPath = [...path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => name!);
     const known = Object.entries(isObject(method.parameters) ? method.parameters : {}).filter((entry): entry is [string, Json] => isObject(entry[1]));

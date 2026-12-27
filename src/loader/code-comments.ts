@@ -1,5 +1,5 @@
 import { METHODS, type ApiModel, type Method } from '../types.ts';
-import { looseJson } from './examples.ts';
+import { looseJson, MAX_LINE } from './examples.ts';
 import { Collector, toWrittenApi, type Row } from './html.ts';
 import { parseText } from './openapi.ts';
 
@@ -9,8 +9,9 @@ const isObject = (value: unknown): value is Json => typeof value === 'object' &&
 /** Adds the parts of `from` that `into` does not have yet, level by level. */
 function add(into: Json, from: Json, depth = 0): void {
   for (const [key, value] of Object.entries(from)) {
-    if (depth < 3 && isObject(into[key]) && isObject(value)) add(into[key], value, depth + 1);
-    else if (!Object.hasOwn(into, key)) into[key] = value;
+    if (key === '__proto__') continue;
+    if (!Object.hasOwn(into, key)) into[key] = value;
+    else if (depth < 3 && isObject(into[key]) && isObject(value)) add(into[key], value, depth + 1);
   }
 }
 
@@ -126,12 +127,12 @@ function readApiDocComments(text: string): Doc[] | undefined {
     else block?.push(line);
   }
   for (const lines of blocks) {
-    const first = /^@api\s+\{(\w+)\}\s+(\S+)\s*(.*)$/.exec(lines[0]!);
+    const first = lines[0]!.length > MAX_LINE ? null : /^@api\s+\{(\w+)\}\s+(\S+)\s*(.*)$/.exec(lines[0]!);
     if (!first) continue;
     const doc: Doc = { method: first[1]!, url: first[2]!, title: first[3]!.trim(), fields: [], examples: [] };
     const all = lines.slice(1).flatMap((line) => { const name = /^\s*@apiUse\s+(\w+)/.exec(line)?.[1]; return name ? (shared.get(name) ?? []) : [line]; });
     for (const [i, line] of all.entries()) {
-      const match = FIELD.exec(line.trim());
+      const match = line.length > MAX_LINE ? null : FIELD.exec(line.trim());
       if (match) {
         const place = PLACES[match[1]!.toLowerCase()];
         const row = toRow({ type: match[2] ?? '', size: match[3] ?? '', name: (match[5] ?? match[6]!).trim(), optional: match[5] !== undefined, ...(match[4] ? { allowed: match[4].split(',') } : {}) }, place);

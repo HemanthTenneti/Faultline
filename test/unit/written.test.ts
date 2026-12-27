@@ -66,6 +66,18 @@ test.each(['shop.apidoc.js', 'shop.apidoc.json'])('apiDoc: %s', async (name) => 
   });
 });
 
+test('a comment cannot change the objects of Faultline itself', async () => {
+  await load('/**\n * @openapi\n * /a:\n *   get: { responses: { 200: { description: ok } } }\n * __proto__:\n *   planted: true\n */\n/**\n * @openapi\n * __proto__:\n *   planted: true\n */');
+  expect(({} as { planted?: boolean }).planted).toBeUndefined();
+});
+
+test('text made to be slow to read is read quickly', async () => {
+  const space = ' '.repeat(50_000);
+  const start = performance.now();
+  for (const text of [`# x\n{{<${space}x`, `FORMAT: 1A\n# ${space}x\n## a${space}[`, `x\n.. http:get:: /a\n\n   :query ${space}:`, `/**\n * @api {get} /a b\n * @apiParam {${space}\n */`]) await load(text).catch(() => {});
+  expect(performance.now() - start).toBeLessThan(2000);
+});
+
 test('OpenAPI in code comments is put together and read as a spec', async () => {
   const api = await load(read('shop.jsdoc.js'));
   expect(api.source).toMatchObject({ kind: 'openapi', foundBy: 'the @openapi comments in the code' });

@@ -1,5 +1,5 @@
 import type { ApiModel, Endpoint, Method } from '../types.ts';
-import { looseJson } from './examples.ts';
+import { looseJson, MAX_LINE } from './examples.ts';
 import { Collector, toWrittenApi, type Row } from './html.ts';
 
 const DIRECTIVE = /^([ \t]*)\.\. http:(get|post|put|patch|delete|head|options)::[ \t]*(?:https?:\/\/[^/\s]+)?(\/\S*)/i;
@@ -29,7 +29,7 @@ export function readSphinx(text: string, location: string): ApiModel | undefined
   };
 
   for (const [i, line] of lines.entries()) {
-    const directive = DIRECTIVE.exec(line);
+    const directive = line.length > MAX_LINE ? null : DIRECTIVE.exec(line);
     if (directive) {
       finishExample();
       indent = directive[1]!.length;
@@ -60,7 +60,7 @@ export function readSphinx(text: string, location: string): ApiModel | undefined
       exampleIndent = line.search(/\S/);
       continue;
     }
-    const field = FIELD.exec(line);
+    const field = line.length > MAX_LINE ? null : FIELD.exec(line);
     if (!field) {
       if (example) example.push(line);
       else if (!/^\s*(?::|\.\.|\*\*)/.test(line)) endpoint.summary ??= line.trim();

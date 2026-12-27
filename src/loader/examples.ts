@@ -4,6 +4,9 @@ import { METHODS, type Method, type Schema } from '../types.ts';
 export const FORM = 'application/x-www-form-urlencoded';
 export type Pair = [name: string, value: string];
 
+/** No heading, field or directive is longer. Patterns that look for them could take minutes on longer lines. */
+export const MAX_LINE = 1000;
+
 export const shape = (path: string): string => path.replace(/\{[^}]+\}/g, '{}');
 
 /** Turns `:id`, `<id>`, `<int:id>` and `[id]` into `{id}`. */
