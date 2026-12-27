@@ -34,6 +34,9 @@ export interface SampleOptions {
 }
 
 class Impossible extends Error {}
+class TooLong extends Error {}
+/** How many choices one try may make while building a text for a pattern. */
+const MAX_STEPS = 500;
 
 const FORMATS: Record<string, string> = {
   date: '2024-06-15',
@@ -84,15 +87,18 @@ function patternSample(pattern: string, min: number, max: number): string | unde
       let state = seed + 1;
       // The first tries repeat as often as allowed, which is the way to reach an exact length.
       random.max = seed < 3 ? Math.max(0, min - seed) : Math.max(5, min);
+      let steps = 0;
       random.randInt = (from, to) => {
+        // A repeat inside a repeat grows with the square of the length. Such a text would be too long anyway.
+        if (++steps > MAX_STEPS + 4 * min) throw new TooLong();
         if (seed < 3) return to;
         state = (state * 48271) % 2147483647;
         return from + (state % (to - from + 1));
       };
       const text = random.gen();
       if (fits(text)) return text;
-    } catch {
-      return undefined;
+    } catch (error) {
+      if (!(error instanceof TooLong)) return undefined;
     }
   }
   return undefined;

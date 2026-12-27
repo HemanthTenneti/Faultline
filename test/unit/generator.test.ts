@@ -3,7 +3,7 @@ import { buildBaseline } from '../../src/generator/baseline.ts';
 import { checkRequest } from '../../src/generator/check.ts';
 import { generateCases, GENERATORS, type GenerateOptions } from '../../src/generator/index.ts';
 import { SchemaRegistry } from '../../src/schema/registry.ts';
-import { fill } from '../../src/schema/sample.ts';
+import { fill, sample } from '../../src/schema/sample.ts';
 import type { Endpoint, Param, RequestPlan, Schema, TestCase } from '../../src/types.ts';
 
 const registry = new SchemaRegistry({});
@@ -275,4 +275,17 @@ describe('case list', () => {
     const plan = baselineOf(big);
     expect(fill(plan, 1)).not.toEqual(fill(plan, 2));
   });
+});
+
+test('text for a pattern with a repeat inside a repeat is built with little work', () => {
+  // The email pattern that zod writes into OpenAPI files.
+  const pattern = "^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$";
+  const cpu = process.cpuUsage();
+  for (const size of [253, 254, 255]) {
+    const schema = { type: 'string', pattern, minLength: size, maxLength: size };
+    const built = sample(schema, new SchemaRegistry({}));
+    if ('value' in built) expect([String(built.value).length, new RegExp(pattern).test(String(built.value))]).toEqual([size, true]);
+  }
+  const { user, system } = process.cpuUsage(cpu);
+  expect((user + system) / 1000).toBeLessThan(500);
 });
