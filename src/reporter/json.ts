@@ -1,7 +1,8 @@
 import type { Endpoint, EndpointResult, ScanResult } from '../types.ts';
 
 export type SlimEndpoint = Pick<Endpoint, 'id' | 'method' | 'path' | 'summary' | 'auth' | 'certainty'>;
-export type SlimResult = Omit<ScanResult, 'endpoints'> & { endpoints: (Omit<EndpointResult, 'endpoint'> & { endpoint: SlimEndpoint })[] };
+export type SlimEndpointResult = Omit<EndpointResult, 'endpoint'> & { endpoint: SlimEndpoint };
+export type SlimResult = Omit<ScanResult, 'endpoints'> & { endpoints: SlimEndpointResult[] };
 
 /** Leaves the schemas out: they are long and are in the docs already. */
 export const slim = (result: ScanResult): SlimResult => ({

@@ -17,8 +17,8 @@
     "url": "git+https://github.com/HemanthTenneti/Faultline.git"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
-    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && vite build ui",
+    "typecheck": "tsc --noEmit && tsc -p ui",
     "test": "vitest run",
     "test:unit": "vitest run test/unit",
     "test:e2e": "npm run build && vitest run test/e2e --passWithNoTests",

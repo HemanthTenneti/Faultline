@@ -7,6 +7,7 @@ import { byWeight, count, duration, labelOf, tested, verdict } from '../reporter
 import { buildReports } from '../reporter/index.ts';
 import { exitCode, type FailOn } from '../reporter/summary.ts';
 import type { Credentials, Plan, ScanEvent, ScanOptions, ScanResult } from '../types.ts';
+import { startUi } from '../server/index.ts';
 import { looksLikeProduction } from './safety.ts';
 
 export interface Io {
@@ -18,6 +19,8 @@ export interface Io {
   cwd: string;
   sleep: (ms: number) => Promise<void>;
   signal?: AbortSignal;
+  /** Opens an address in the browser. */
+  open?: (url: string) => void;
 }
 
 const PRODUCTION_WAIT_MS = 5000;
@@ -216,6 +219,19 @@ export async function main(args: string[], io: Io): Promise<number> {
         '',
       ];
       io.out(lines.join('\n'));
+    });
+
+  program
+    .command('ui')
+    .description('open the browser interface')
+    .option('--port <n>', 'port to use (default: any free one)', number((n) => Number.isInteger(n) && n > 0 && n < 65_536, 'a port number'))
+    .option('--no-open', 'print the address without opening it')
+    .action(async ({ port, open }: { port?: number; open: boolean }) => {
+      const server = await startUi(port ? { port } : {});
+      io.out(`Faultline is ready at ${server.url}\nThe address holds a key, so do not share it. Press Ctrl+C to stop.\n`);
+      if (open) io.open?.(server.url);
+      if (!io.signal?.aborted) await new Promise<void>((stop) => io.signal?.addEventListener('abort', () => stop(), { once: true }));
+      await server.close();
     });
 
   try {

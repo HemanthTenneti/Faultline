@@ -1,4 +1,5 @@
-import type { CaseResult, EndpointResult, Finding, ScanResult } from '../types.ts';
+import type { CaseResult, Finding } from '../types.ts';
+import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { LEVEL } from './trace.ts';
 
 export const NOTICE = 'This report holds real responses from the API. Passwords, tokens and cookies are hidden where they could be recognised, but check it before you share it.';

@@ -1,5 +1,6 @@
-import type { CaseResult, EndpointResult, Finding, ScanResult } from '../types.ts';
+import type { CaseResult, Finding } from '../types.ts';
 import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, tested, unclear, verdict, when } from './common.ts';
+import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { HEIGHT, tracePaths, tracePoints } from './trace.ts';
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

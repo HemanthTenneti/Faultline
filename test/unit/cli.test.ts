@@ -110,3 +110,16 @@ test('help exits 0, no command exits 2', async () => {
   expect((await cli(['scan', '--help'])).out).toContain('--base-url');
   expect((await cli([])).code).toBe(2);
 });
+
+test('ui starts the interface, opens its address and stops on Ctrl+C', async () => {
+  const controller = new AbortController();
+  const opened: string[] = [];
+  let out = '';
+  const code = main(['ui'], { out: (t) => void (out += t), err: () => {}, env: {}, interactive: false, cwd: dir, sleep: async () => {}, signal: controller.signal, open: (url) => void opened.push(url) });
+  await expect.poll(() => opened.length).toBe(1);
+  expect(out).toContain(opened[0]);
+  expect((await fetch(new URL('/api/report/html', opened[0]))).status).toBe(403);
+  controller.abort();
+  expect(await code).toBe(0);
+  await expect(fetch(opened[0]!)).rejects.toThrow();
+});
