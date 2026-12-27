@@ -49,10 +49,15 @@ export function embeddedSpec(script: string): Record<string, unknown> | undefine
 
 const DOCS_TOOL = /SwaggerUI|Redoc|apiReference|ApiReference|swagger|openapi|rapidoc/i;
 
-function addressesInScript(script: string): string[] {
+function addressesInScript(script: string, base: string): string[] {
   if (!DOCS_TOOL.test(script)) return [];
   const patterns = [/\b(?:url|specUrl|spec-url|configUrl)["']?\s*[:=]\s*["'`]([^"'`\s]+)["'`]/g, /Redoc\.init\(\s*["'`]([^"'`\s]+)["'`]/g];
-  return patterns.flatMap((pattern) => [...script.matchAll(pattern)].map((match) => match[1]!));
+  const named = patterns.flatMap((pattern) => [...script.matchAll(pattern)].map((match) => match[1]!));
+  // Last resort: anything that looks like a spec file. Pages often build the address from variables.
+  const loose = [...script.matchAll(/(?:https?:\/\/|\.{0,2}\/)[^\s"'`,=<>()]+?(?:\.json|\.ya?ml|api-docs)\b/g)].map((match) => match[0]);
+  const host = URL.canParse(base) ? new URL(base).host : '';
+  const sameSite = (address: string) => (URL.canParse(address, base) && new URL(address, base).host === host ? 0 : 1);
+  return [...named, ...loose.sort((a, b) => sameSite(a) - sameSite(b))];
 }
 
 export async function findSpec(page: SourceText, fetcher: DocsFetcher): Promise<FoundSpec | undefined> {
@@ -79,7 +84,7 @@ export async function findSpec(page: SourceText, fetcher: DocsFetcher): Promise<
   const fromScript = async (script: string, base: string, foundBy: string): Promise<FoundSpec | undefined> => {
     const document = embeddedSpec(script);
     if (document) return { document, source: { ...page, text: '' }, foundBy: `${foundBy} (embedded)` };
-    for (const address of addressesInScript(script)) {
+    for (const address of addressesInScript(script, base)) {
       const found = await tryAddress(address, base, foundBy);
       if (found) return found;
     }
@@ -127,8 +132,9 @@ export async function findSpec(page: SourceText, fetcher: DocsFetcher): Promise<
 
   if (!page.isRemote) return undefined;
   const usual = [...USUAL_ADDRESSES.map((address) => `/${address}`), ...USUAL_ADDRESSES.slice(0, 5).map((address) => `./${address}`)];
-  for (const address of usual) {
-    const found = await tryAddress(address, page.location, 'a usual address on the same site');
+  for (let i = 0; i < usual.length; i += 6) {
+    const batch = await Promise.all(usual.slice(i, i + 6).map((address) => tryAddress(address, page.location, 'a usual address on the same site')));
+    const found = batch.find((result) => result !== undefined);
     if (found) return found;
   }
   return undefined;

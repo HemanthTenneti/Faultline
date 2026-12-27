@@ -8,7 +8,16 @@ const ONLY_METHOD = new RegExp(`^${METHOD}$`);
 const ONLY_PATH = new RegExp(`^${PATH}$`);
 const RESPONSE_LABEL = /\b(response|returns?|output|result)\b|\b[1-5]\d\d\b/i;
 
+const BLOCK = /^(address|article|blockquote|dd|div|dl|dt|h[1-6]|li|ol|p|section|table|tbody|td|th|thead|tr|ul)$/;
 const clean = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/** Text as a reader sees it: blocks are separated, but "<code>/users/<b>{id}</b></code>" stays one word. */
+function textOf(node: { nodeType: NodeType; text: string; childNodes: unknown[] }): string {
+  if (node.nodeType !== NodeType.ELEMENT_NODE) return node.nodeType === NodeType.TEXT_NODE ? node.text : '';
+  const element = node as HTMLElement;
+  const text = element.childNodes.map(textOf).join('');
+  return BLOCK.test(element.tagName?.toLowerCase() ?? '') ? `\n${text}\n` : text;
+}
 
 /** Turns `:id`, `<id>`, `<int:id>` and `[id]` into `{id}`. */
 function normalisePath(path: string): string {
@@ -20,10 +29,11 @@ function normalisePath(path: string): string {
   return converted.length > 1 ? converted.replace(/\/$/, '') : converted;
 }
 
-/** In a curl example the ID is a real value: /users/123 means /users/{id}. */
-function generalisePath(path: string): { path: string; examples: Record<string, string> } {
+/** Examples use real values: /users/123 means /users/{id}. In curl commands, OWNER is a placeholder too. */
+function generalisePath(path: string, capitals: boolean): { path: string; examples: Record<string, string> } {
   const examples: Record<string, string> = {};
   const parts = normalisePath(path).split('/').map((part) => {
+    if (capitals && /^[A-Z][A-Z0-9_]+$/.test(part)) return `{${part.toLowerCase()}}`;
     if (!/^\d+$/.test(part) && !/^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(part)) return part;
     const count = Object.keys(examples).length;
     const name = count ? `id${count + 1}` : 'id';
@@ -68,10 +78,21 @@ interface Row {
   required: boolean;
 }
 
-function readTable(table: HTMLElement): Row[] {
+function readTable(table: HTMLElement, onCaption: (text: string) => void): Row[] {
+  const caption = table.querySelector('caption');
+  if (caption) onCaption(clean(caption.text));
   const rows = table.querySelectorAll('tr').map((row) => row.querySelectorAll('th, td').map((cell) => clean(cell.text)));
   const header = rows.shift()?.map((cell) => cell.toLowerCase()) ?? [];
   const column = (pattern: RegExp) => header.findIndex((cell) => pattern.test(cell));
+  // GitHub's style: one column headed "Name, Type, Description".
+  if (header.length === 1 && /name.*type/.test(header[0]!)) {
+    return table.querySelectorAll('tr').flatMap((row) => {
+      const code = row.querySelector('td code');
+      if (!code) return [];
+      const about = clean(textOf(row.querySelector('td')!).split('\n').find((line) => line.includes(code.text)) ?? '').slice(clean(code.text).length);
+      return [{ name: clean(code.text), type: about, required: /\brequired\b/i.test(about) }];
+    });
+  }
   const name = column(/^(name|key|(query |path |body |request )?(parameter|param|field|property|attribute|argument)s?)( name)?$/);
   const type = column(/type|format/);
   const required = column(/required|optional|mandatory/);
@@ -158,14 +179,39 @@ class Collector {
   readonly servers = new Set<string>();
   #current: Endpoint | undefined;
   #label = '';
+  #headingLevel = 0;
+  /** Heading level of the section the current endpoint was found in. */
+  #sectionLevel = 0;
+  /** True after a new section starts and before its endpoint line appears. */
+  #between = false;
+  #waiting: { rows: Row[]; label: string }[] = [];
 
-  label(text: string): void {
+  label(text: string, headingLevel = 0): void {
     this.#label = text;
+    if (!headingLevel) return;
+    this.#headingLevel = headingLevel;
+    // Once a section has started, only a heading of the same rank or higher ends it.
+    if (headingLevel <= this.#sectionLevel && !/param|header|query|body|request|response|example|argument|field|return/i.test(text)) {
+      this.finish();
+      this.#between = true;
+      this.#sectionLevel = headingLevel;
+    }
   }
 
-  endpoint(method: Method, server: string | undefined, rawPath: string, query = '', examples: Record<string, string> = {}): Endpoint {
+  /** Tables that no later endpoint claimed belong to the one before them. */
+  finish(): void {
+    const waiting = this.#waiting;
+    this.#waiting = [];
+    for (const { rows, label } of waiting) if (this.#current) this.#attach(this.#current, rows, label);
+  }
+
+  endpoint(method: Method, server: string | undefined, rawPath: string, query = '', isCommand = false): Endpoint {
     if (server) this.servers.add(server);
-    const path = normalisePath(rawPath);
+    const general = generalisePath(rawPath, isCommand);
+    // "/users/123" is an example of "/users/:userId" when the page already described that.
+    const shape = (value: string) => value.replace(/\{[^}]+\}/g, '{}');
+    const known = [...this.endpoints.values()].find((e) => e.method === method && shape(e.path) === shape(general.path));
+    const { path, examples } = known ? { path: known.path, examples: {} as Record<string, string> } : general;
     const id = `${method} ${path}`;
     let endpoint = this.endpoints.get(id);
     if (!endpoint) {
@@ -178,6 +224,9 @@ class Collector {
     }
     for (const [name, value] of new URLSearchParams(query)) this.#param(endpoint, { name, in: 'query', required: false, schema: { type: 'string' }, style: 'form', explode: true, ...(value && !/[{<$]/.test(value) ? { example: value } : {}) });
     this.#current = endpoint;
+    this.#sectionLevel = this.#headingLevel;
+    this.#between = false;
+    this.finish();
     this.#label = '';
     return endpoint;
   }
@@ -189,10 +238,14 @@ class Collector {
   }
 
   table(rows: Row[]): void {
-    const endpoint = this.#current;
-    if (!endpoint || !rows.length || RESPONSE_LABEL.test(this.#label)) return;
+    if (RESPONSE_LABEL.test(this.#label)) return;
+    if (!this.#current || this.#between) this.#waiting.push({ rows, label: this.#label });
+    else this.#attach(this.#current, rows, this.#label);
+  }
+
+  #attach(endpoint: Endpoint, rows: Row[], label: string): void {
     for (const row of rows) {
-      const where = `${row.in ?? ''} ${row.in ? '' : this.#label}`.toLowerCase();
+      const where = `${row.in ?? ''} ${row.in ? '' : label}`.toLowerCase();
       const takesBody = ['POST', 'PUT', 'PATCH'].includes(endpoint.method);
       const inPath = endpoint.params.some((p) => p.in === 'path' && p.name === row.name);
       const location = inPath || /\bpath\b/.test(where) ? 'path' : /\bheaders?\b/.test(where) ? 'header' : /\bquery\b/.test(where) ? 'query' : takesBody ? 'body' : 'query';
@@ -223,11 +276,7 @@ class Collector {
     if (!curl) return;
     const match = new RegExp(`^${PATH}$`).exec(curl.url.replace(/^(\$\w+|\$?\{\w+\}|<[^>]+>)(?=\/)/, ''));
     if (!match) return;
-    const { path, examples } = generalisePath(match[2]!);
-    // "/users/123" is an example of "/users/:userId" when the page already described that.
-    const shape = (value: string) => value.replace(/\{[^}]+\}/g, '{}');
-    const known = [...this.endpoints.values()].find((e) => e.method === curl.method && shape(e.path) === shape(path));
-    this.endpoint(curl.method, match[1], known?.path ?? path, match[3], known ? {} : examples);
+    this.endpoint(curl.method, match[1], match[2]!, match[3], true);
     const body = curl.body === undefined ? undefined : parseJson(curl.body);
     if (body !== undefined) this.json(body);
   }
@@ -261,22 +310,22 @@ function visit(element: HTMLElement, out: Collector): void {
     const tag = child.tagName?.toLowerCase() ?? '';
     if (['script', 'style', 'noscript', 'svg', 'head'].includes(tag)) continue;
     if (tag === 'table') {
-      const rows = readTable(child);
+      const rows = readTable(child, (text) => out.label(text));
       if (rows.length) {
         out.table(rows);
         continue;
       }
     }
-    if (tag === 'pre' && readCode(child.text, out)) continue;
+    if ((tag === 'pre' || (tag === 'code' && /^\s*\$?\s*curl\s/.test(child.text))) && readCode(child.text, out)) continue;
 
-    const text = child.text.length < 400 ? clean(child.text) : '';
+    const text = child.text.length < 400 ? clean(textOf(child)) : '';
     const whole = ENDPOINT.exec(text);
     if (whole) {
       out.endpoint(whole[1] as Method, whole[2], whole[3]!, whole[4]);
       continue;
     }
-    if (ONLY_METHOD.test(text)) {
-      method = text as Method;
+    if (ONLY_METHOD.test(text.toUpperCase())) {
+      method = text.toUpperCase() as Method;
       continue;
     }
     const path = method && ONLY_PATH.exec(text);
@@ -285,7 +334,7 @@ function visit(element: HTMLElement, out: Collector): void {
       method = undefined;
       continue;
     }
-    if (/^h[1-6]$|^(strong|b|dt|legend|caption|summary)$/.test(tag) || (text && text.length < 60 && !child.childNodes.some((n) => n.nodeType === NodeType.ELEMENT_NODE))) out.label(text);
+    if (/^h[1-6]$|^(strong|b|dt|legend|caption|summary)$/.test(tag) || (text && text.length < 60 && !child.childNodes.some((n) => n.nodeType === NodeType.ELEMENT_NODE))) out.label(text, Number(/^h([1-6])$/.exec(tag)?.[1] ?? 0));
     visit(child, out);
   }
 }
@@ -295,6 +344,7 @@ export function extractFromHtml(html: string, pageUrl: string): ApiModel {
   const root = parse(html, { blockTextElements: { script: true, style: true } });
   const out = new Collector();
   visit(root, out);
+  out.finish();
   const endpoints = [...out.endpoints.values()];
   return {
     title: clean(root.querySelector('title')?.text ?? root.querySelector('h1')?.text ?? 'Untitled API'),

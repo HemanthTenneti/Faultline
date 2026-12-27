@@ -125,6 +125,18 @@ describe('finding a spec behind a docs page', () => {
     expect((await loadApi(`${base}/ui/`)).title).toBe('Found');
   });
 
+  test('finds a spec address held in a variable, preferring the same site', async () => {
+    const routes: Record<string, string> = { '/': '<html><script src="./swagger-initializer.js"></script></html>', '/api/v3/openapi.json': spec };
+    const base = await serve(routes);
+    routes['/swagger-initializer.js'] = `const all = "a=http://127.0.0.1:9/other.json,b=${base}/api/v3/openapi.json"; const u = all.split(","); window.ui = SwaggerUIBundle({ url: u });`;
+    expect((await loadApi(`${base}/`)).source.location).toBe(`${base}/api/v3/openapi.json`);
+  });
+
+  test('finds a spec address passed to fetch', async () => {
+    const base = await serve({ '/': '<html><script>fetch("/odd/spec.json").then(j => SwaggerUIBundle({ spec: j }))</script></html>', '/odd/spec.json': spec });
+    expect((await loadApi(`${base}/`)).title).toBe('Found');
+  });
+
   test('reads a spec embedded in the page or its script', async () => {
     const base = await serve({ '/a': `<html><script>const __redoc_state = {"menu":{},"spec":{"data":${spec}}};</script></html>`, '/b/': '<html><script src="swagger-ui-init.js"></script></html>', '/b/swagger-ui-init.js': `var options = {\n "swaggerDoc": ${spec},\n "customOptions": {} };` });
     expect((await loadApi(`${base}/a`)).title).toBe('Found');
@@ -156,6 +168,38 @@ describe('reading endpoints out of HTML', () => {
     expect(endpoints[0]!.body).toMatchObject({ example: { sku: 'A1', qty: 2 }, schema: { type: 'object', properties: { sku: { type: 'string' }, qty: { type: 'integer' } } } });
     expect(endpoints[1]!.params).toMatchObject([{ name: 'status', in: 'query', required: false, example: 'open' }]);
     expect(servers).toEqual(['https://api.acme.test']);
+  });
+});
+
+describe('layouts seen on real sites', () => {
+  test('lowercase badges, placeholders in capitals and one-column tables', () => {
+    const { endpoints } = extractFromHtml(
+      `<html><h2>List comments</h2><div><span class="label">get</span><span>/repos/{owner}/comments</span></div>
+       <table><caption>Path parameters</caption><tr><th>Name, Type, Description</th></tr>
+       <tr><td><code>owner</code> <span>string</span> <span>Required</span><p>The account owner.</p></td></tr></table>
+       <table><caption>Query parameters</caption><tr><th>Name, Type, Description</th></tr>
+       <tr><td><code>per_page</code> <span>integer</span><p>Results per page.</p></td></tr></table>
+       <div><code>curl -L https://api.x.test/repos/OWNER/comments</code></div></html>`,
+      'https://x.test',
+    );
+    expect(endpoints.map((e) => e.id)).toEqual(['GET /repos/{owner}/comments']);
+    expect(endpoints[0]!.params).toMatchObject([{ name: 'owner', in: 'path' }, { name: 'per_page', in: 'query', required: false, schema: { type: 'integer' } }]);
+  });
+
+  test('a table above the endpoint line belongs to the endpoint in the same section', () => {
+    const table = (name: string) => `<h3>Parameters</h3><table><tr><th>Name</th><th>Type</th></tr><tr><td>${name}</td><td>string</td></tr></table><h3>Code samples</h3><h4>Shell</h4>`;
+    const { endpoints } = extractFromHtml(
+      `<html><h2>List cats</h2>${table('breed')}<pre>curl https://x.test/cats</pre><h2>List dogs</h2>${table('size')}<pre>curl https://x.test/dogs</pre>
+       <h2>GET /birds</h2>${table('wings')}</html>`,
+      'https://x.test',
+    );
+    expect(endpoints.map((e) => [e.id, e.params.map((p) => p.name)])).toEqual([['GET /cats', ['breed']], ['GET /dogs', ['size']], ['GET /birds', ['wings']]]);
+  });
+
+  test('real IDs in example paths become parameters', () => {
+    const { endpoints } = extractFromHtml('<table><tr><td>GET</td><td><a>/posts/1</a></td></tr><tr><td>GET</td><td><a>/posts/1/comments</a></td></tr></table>', 'https://x.test');
+    expect(endpoints.map((e) => e.id)).toEqual(['GET /posts/{id}', 'GET /posts/{id}/comments']);
+    expect(endpoints[0]!.params[0]).toMatchObject({ schema: { type: 'integer' }, example: '1' });
   });
 });
 
