@@ -14,7 +14,7 @@ interface Row {
   points: TracePoint[];
 }
 
-export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { title: string; options: ScanOptions; confirmed: boolean; onDone: (result: SlimResult) => void; onFailed: (error: unknown) => void }) {
+export function ProgressStep({ title, options, confirmed, retest, onDone, onFailed }: { title: string; options: ScanOptions; confirmed: boolean; retest: boolean; onDone: (result: SlimResult) => void; onFailed: (error: unknown) => void }) {
   const [rows, setRows] = useState<Row[]>([]);
   const [found, setFound] = useState(NONE);
   const [current, setCurrent] = useState<string>();
@@ -53,12 +53,12 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
       setFound({ ...counts });
       if (id) setCurrent(id);
     };
-    runScan(options, confirmed, onEvents, new AbortController().signal)
+    runScan(options, { confirmed, retest }, onEvents, new AbortController().signal)
       .then(() => {
         if (!finished) onFailed(new ApiError('The scan ended without a result.', 'The terminal may show why.'));
       })
       .catch(onFailed);
-  }, [options, confirmed, onDone, onFailed]);
+  }, [options, confirmed, retest, onDone, onFailed]);
 
   const reached = rows.filter((row) => row.planned !== undefined).length;
   const sent = rows.reduce((sum, row) => sum + row.points.length, 0);
@@ -67,7 +67,7 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
     <div className="cut deep live">
       <div className="wide">
         <div className="headline">
-          <h1 tabIndex={-1}>Testing {title}</h1>
+          <h1 tabIndex={-1}>{retest ? 'Testing the failures again' : `Testing ${title}`}</h1>
           <button type="button" disabled={stopping || cleaning !== undefined} onClick={() => {
             setStopping(true);
             stopScan().catch(onFailed);

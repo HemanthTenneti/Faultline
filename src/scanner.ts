@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { buildBaseline, type BaselineOptions } from './generator/baseline.ts';
 import { createContext, looksLikeId, typeOf } from './generator/context.ts';
 import { generateCases } from './generator/index.ts';
+import { caseKey, failedCases } from './compare.ts';
 import { judge } from './judge/index.ts';
 import { expectedFor, explain } from './judge/explain.ts';
 import { allows, isRead, pathMethods, skipReason, type Prepared } from './prepare.ts';
@@ -47,6 +48,8 @@ export class Scanner {
   /** Keeps values of separate scans apart: "f" and three random hex digits. */
   readonly #tag = `f${randomBytes(2).toString('hex').slice(1)}`;
   readonly #states: State[];
+  /** Set for a retest: the only cases to send. */
+  readonly #again: Set<string> | undefined;
   /** Endpoints that are only used to create records. */
   readonly #setup: State[];
   /** Creates that were accepted, or may have been, without showing which record they made. */
@@ -74,6 +77,7 @@ export class Scanner {
     const toState = (endpoint: Endpoint): State => ({ endpoint, reported: new Set<string>(), result: { endpoint, baseline: 'skipped', cases: [], omittedCases: 0 } });
     this.#states = prepared.endpoints.map(toState);
     this.#setup = prepared.setup.map(toState);
+    this.#again = options.retest && failedCases(options.retest);
   }
 
   async run(): Promise<ScanResult> {
@@ -225,11 +229,13 @@ export class Scanner {
       }
     }
 
-    const { cases, omitted } = generateCases(endpoint, testCase.request, { registry: this.#prepared.registry, pathMethods: pathMethods(this.#prepared, endpoint, this.#options), otherIds: this.#options.otherIds, maxCases: this.#options.maxCases });
+    const { cases: possible, omitted } = generateCases(endpoint, testCase.request, { registry: this.#prepared.registry, pathMethods: pathMethods(this.#prepared, endpoint, this.#options), otherIds: this.#options.otherIds, maxCases: this.#options.maxCases });
+    const again = this.#again;
+    const cases = again ? possible.filter((c) => again.has(caseKey(endpoint.id, c))) : possible;
     const dead = !status || status >= 500;
     const auth = dead ? [] : cases.filter((c) => c.generator === 'auth');
     const now = dead || refused ? [] : cases.filter((c) => c.generator !== 'auth' && allows(c.request.method, this.#options));
-    result.omittedCases = dead || refused ? 0 : omitted;
+    result.omittedCases = dead || refused || again ? 0 : omitted;
     this.#emit({ type: 'endpoint', id: endpoint.id, plannedCases: 1 + now.length + auth.length });
     this.#record(state, outcome);
 

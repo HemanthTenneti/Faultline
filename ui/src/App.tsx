@@ -16,7 +16,7 @@ export function App() {
   const [step, setStep] = useState<Step>(0);
   const [read, setRead] = useState<{ docs: DocsInput; api: Inspected; isSample: boolean }>();
   const [settings, setSettings] = useState<Settings>();
-  const [scan, setScan] = useState<{ options: ScanOptions; confirmed: boolean }>();
+  const [scan, setScan] = useState<{ options: ScanOptions; confirmed: boolean; retest: boolean }>();
   const [result, setResult] = useState<SlimResult>();
   const [failure, setFailure] = useState<unknown>();
   const page = useRef<HTMLElement>(null);
@@ -75,13 +75,21 @@ export function App() {
             failure={failure}
             onStart={(options) => {
               setFailure(undefined);
-              setScan({ options, confirmed: settings.confirmed });
+              setScan({ options, confirmed: settings.confirmed, retest: false });
               setStep(2);
             }}
           />
         ) : null}
         {step === 2 && read && scan ? <ProgressStep title={read.api.title} {...scan} onDone={onDone} onFailed={onFailed} /> : null}
-        {step === 3 && result ? <ResultsStep result={result} onAgain={() => setStep(1)} /> : null}
+        {step === 3 && result ? <ResultsStep
+            result={result}
+            onAgain={() => setStep(1)}
+            onRetest={() => {
+              setFailure(undefined);
+              setScan((last) => last && { ...last, retest: true });
+              setStep(2);
+            }}
+          /> : null}
       </main>
     </>
   );

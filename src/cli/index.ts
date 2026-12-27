@@ -1,13 +1,16 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
+import { compare, isComparable, readReport } from '../compare.ts';
 import { inspect, LoaderError, plan, scan, UsageError } from '../engine.ts';
-import { byWeight, count, duration, labelOf, skipped, testDataLines, tested, verdict } from '../reporter/common.ts';
+import { byWeight, comparedWith, comparisonCounts, count, duration, labelOf, skipped, testDataLines, tested, verdict } from '../reporter/common.ts';
 import { buildReports } from '../reporter/index.ts';
+import { toJunit } from '../reporter/junit.ts';
+import { PATTERNS_TITLE, patternCount, patterns } from '../reporter/patterns.ts';
 import { findLatex, LatexError, toPdf } from '../reporter/pdf.ts';
 import { exitCode, type FailOn } from '../reporter/summary.ts';
-import { METHODS, type Credentials, type Method, type Plan, type ScanEvent, type ScanOptions, type ScanResult } from '../types.ts';
+import { METHODS, type Credentials, type EarlierScan, type Method, type Plan, type ScanEvent, type ScanOptions, type ScanResult } from '../types.ts';
 import { startUi } from '../server/index.ts';
 import { looksLikeProduction } from './safety.ts';
 
@@ -80,6 +83,9 @@ interface ScanFlags {
   json?: true;
   pdf?: true;
   failOn: FailOn;
+  junit?: string;
+  compare?: string;
+  retest?: true;
   yes?: true;
 }
 
@@ -126,6 +132,24 @@ const COLORS = { high: 31, medium: 33, low: 34, review: 35 } as const;
 type Paint = (color: keyof typeof COLORS, text: string) => string;
 const painter = (on: boolean | undefined): Paint => (color, text) => (on ? `\u001b[1;${COLORS[color]}m${text}\u001b[0m` : text);
 
+/** The report to compare with: the one that was asked for, or else the one that this scan replaces. */
+async function earlierScan({ compare: file, retest }: ScanFlags, out: string, cwd: string): Promise<EarlierScan | undefined> {
+  if (file && retest) throw new UsageError('--compare and --retest cannot be used together.', '--retest already compares with the last full scan.');
+  const path = file ? resolve(cwd, file) : join(out, FILES.json);
+  const text = await readFile(path, 'utf8').catch(() => undefined);
+  if (text === undefined) {
+    if (file) throw new UsageError(`Could not read ${file}.`, 'Pass the report.json of an earlier scan.');
+    if (retest) throw new UsageError(`There is no report in ${out} to start from.`, 'Run a full scan first, without --retest.');
+    return undefined;
+  }
+  try {
+    return readReport(text);
+  } catch (error) {
+    if (file || retest) throw error;
+    return undefined;
+  }
+}
+
 async function guardProduction(baseUrl: string, confirmed: boolean, io: Io): Promise<boolean> {
   if (!looksLikeProduction(baseUrl)) return true;
   const bar = '!'.repeat(72);
@@ -164,6 +188,9 @@ function printResult(result: ScanResult, reportDir: string, others: string[], pa
   if (result.stoppedEarly) lines.push('', safe(result.stoppedEarly));
   if (result.credentialsRefused) lines.push('', 'The supplied credentials were refused by every endpoint that needs them.');
   if (!summary.endpointsTested) for (const { endpoint, note } of skipped(result).slice(0, 5)) if (note) lines.push('', safe(`${endpoint.id}: ${note}`));
+  if (result.comparison) lines.push('', `${comparedWith(result.comparison)}: ${comparisonCounts(result.comparison)}.`);
+  const repeated = patterns(result);
+  if (repeated.length) lines.push('', `${PATTERNS_TITLE}:`, ...repeated.map((p) => `  ${paint(p.status === 'needs-review' ? 'review' : p.severity, labelOf(p))}  ${safe(p.text)}: ${patternCount(p)}`));
   const testData = testDataLines(result);
   if (testData.length) lines.push('', ...testData.map(safe));
   const top = tested(result).flatMap((e) => e.cases.flatMap((c) => c.findings.map((finding) => ({ finding, name: c.name, id: e.endpoint.id })))).sort((a, b) => byWeight(a.finding, b.finding));
@@ -220,10 +247,16 @@ export async function main(args: string[], io: Io): Promise<number> {
     .option('-o, --out <dir>', 'folder for the reports', 'faultline-report')
     .option('--pdf', 'also write the report as a PDF (needs LaTeX, such as Tectonic)')
     .option('--json', 'also print the result as JSON')
+    .option('--junit <file>', 'also write the result as JUnit XML, for the test page of a CI service')
     .addOption(new Option('--fail-on <severity>', 'lowest severity that gives exit code 1').choices(['high', 'medium', 'low', 'never']).default('high'))
+    .option('--compare <file>', 'compare with the report.json of an earlier scan, and let only new failures set the exit code')
+    .option('--retest', 'send only what failed in the last full scan, to see if it is fixed')
     .option('-y, --yes', 'do not stop at an address that looks like production')
     .action(async (docs: string, flags: ScanFlags) => {
       const options = toOptions(docs, flags, io);
+      const out = resolve(io.cwd, flags.out);
+      const earlier = await earlierScan(flags, out, io.cwd);
+      if (flags.retest) options.retest = earlier!;
       if (flags.dryRun) {
         const planned = await plan(options);
         const { document: _document, ...api } = planned.api;
@@ -237,10 +270,17 @@ export async function main(args: string[], io: Io): Promise<number> {
       }
       if (flags.pdf) findLatex(io.env);
       const result = await scan(options, progress(io), io.signal);
+      if (earlier && (flags.compare || flags.retest || isComparable(earlier, result))) result.comparison = compare(earlier, result);
       const reports = buildReports(result);
-      const dir = resolve(io.cwd, flags.out);
+      // The full report stays, so that the next retest starts from it again.
+      const dir = flags.retest ? join(out, 'retest') : out;
       await mkdir(dir, { recursive: true });
       await Promise.all((Object.keys(FILES) as (keyof typeof FILES)[]).map((format) => writeFile(join(dir, FILES[format]), reports[format])));
+      if (flags.junit) {
+        const file = resolve(io.cwd, flags.junit);
+        await mkdir(dirname(file), { recursive: true });
+        await writeFile(file, toJunit(result, flags.failOn, flags.compare !== undefined));
+      }
       let pdfProblem: LatexError | undefined;
       if (flags.pdf) {
         io.err('Making the PDF. The first one can take a few minutes, because Tectonic downloads its fonts.\n');
@@ -258,7 +298,7 @@ export async function main(args: string[], io: Io): Promise<number> {
         io.err(text);
         io.out(reports.json);
       } else io.out(text);
-      code = exitCode(result, flags.failOn);
+      code = exitCode(result, flags.failOn, flags.compare !== undefined);
       if (pdfProblem) {
         io.err(safe(`${pdfProblem.message}\nThe other reports are fine. The LaTeX source is in report.tex.\n`));
         code = 2;

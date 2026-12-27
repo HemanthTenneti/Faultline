@@ -19,6 +19,8 @@ function takeToken(): string {
   return given ?? sessionStorage.getItem('faultline-token') ?? '';
 }
 const token = takeToken();
+// After a restart, the new address differs only in its token, and that alone does not reload an open page.
+addEventListener('hashchange', () => location.hash.includes('token=') && location.reload());
 
 async function request(path: string, init: RequestInit = {}): Promise<Response> {
   let response: Response;
@@ -40,8 +42,8 @@ export const startSample = async (): Promise<Sample> => (await post('/api/sample
 export const stopScan = async (): Promise<void> => void (await post('/api/stop'));
 
 /** Calls `onEvents` with the events of each chunk, so that a fast scan does not cause a render per request. */
-export async function runScan(options: ScanOptions, confirmedProduction: boolean, onEvents: (events: Progress[]) => void, signal: AbortSignal): Promise<void> {
-  const response = await post('/api/scan', { ...options, confirmedProduction }, signal);
+export async function runScan(options: ScanOptions, { confirmed, retest }: { confirmed: boolean; retest: boolean }, onEvents: (events: Progress[]) => void, signal: AbortSignal): Promise<void> {
+  const response = await post('/api/scan', { ...options, confirmedProduction: confirmed, retest }, signal);
   const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
   let rest = '';
   for (;;) {

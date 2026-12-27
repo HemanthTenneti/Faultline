@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, byWeight, skipped, testDataLines, tested, unclear, verdict } from '../../../src/reporter/common.ts';
+import { comparedWith, comparisonCounts, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, byWeight, skipped, testDataLines, tested, unclear, verdict } from '../../../src/reporter/common.ts';
 import type { SlimEndpointResult, SlimResult } from '../../../src/reporter/json.ts';
+import { PATTERNS_NOTE, PATTERNS_TITLE, patternCount, patternOf, patterns } from '../../../src/reporter/patterns.ts';
 import { tracePoints } from '../../../src/reporter/trace.ts';
-import type { CaseResult, Finding } from '../../../src/types.ts';
+import type { CaseResult, Comparison, Finding } from '../../../src/types.ts';
 import { downloadReport } from '../api.ts';
 import { Layers } from '../Layers.tsx';
 import { Problem } from '../Problem.tsx';
@@ -14,23 +15,29 @@ interface Item {
   testCase: CaseResult;
   /** Worst first. */
   findings: Finding[];
+  isNew: boolean;
 }
 const DOWNLOADS = [['html', 'Web page', 'To read or share'], ['pdf', 'PDF', 'To print or attach'], ['md', 'Markdown', 'For an issue or a wiki'], ['json', 'JSON', 'For other programs']] as const;
 type Format = (typeof DOWNLOADS)[number][0];
 const PAGE = 100;
 const MEANING = new Map(MEANINGS);
 
-export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: () => void }) {
+export function ResultsStep({ result, onAgain, onRetest }: { result: SlimResult; onAgain: () => void; onRetest: () => void }) {
   const [error, setError] = useState<unknown>();
   const [saving, setSaving] = useState(false);
   const [tone, setTone] = useState<Tone>();
+  const [kind, setKind] = useState<string>();
   const [picked, setPicked] = useState<string>();
   const findingsHeading = useRef<HTMLHeadingElement>(null);
   const { summary } = result;
   const endpoints = useMemo(() => tested(result), [result]);
   const rows = useMemo(() => endpoints.map((e) => ({ id: e.endpoint.id, points: tracePoints(e.cases), label: endpointLine(e) })), [endpoints]);
-  const items = useMemo(() => endpoints.flatMap((e): Item[] => failing(e).map((testCase) => ({ key: `${e.endpoint.id} ${testCase.caseId}`, id: e.endpoint.id, testCase, findings: [...testCase.findings].sort(byWeight) }))), [endpoints]);
-  const wanted = useMemo(() => (tone ? items.filter((item) => item.findings.some((f) => toneOf(f) === tone)) : items), [items, tone]);
+  const items = useMemo(() => {
+    const fresh = new Set(result.comparison?.fresh.map((f) => `${f.endpoint}\n${f.test}`));
+    return endpoints.flatMap((e): Item[] => failing(e).map((testCase) => ({ key: `${e.endpoint.id} ${testCase.caseId}`, id: e.endpoint.id, testCase, findings: [...testCase.findings].sort(byWeight), isNew: fresh.has(`${e.endpoint.id}\n${testCase.name}`) })));
+  }, [endpoints, result.comparison]);
+  const wanted = useMemo(() => (tone || kind ? items.filter((item) => item.findings.some((f) => (tone ? toneOf(f) === tone : patternOf(f, item.testCase.generator) === kind))) : items), [items, tone, kind]);
+  const repeated = useMemo(() => patterns(result), [result]);
   const left = skipped(result);
   const testData = testDataLines(result);
   const save = async (format: Format) => {
@@ -57,6 +64,7 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
             <h1 tabIndex={-1}>{verdict(result)}</h1>
             <div className="actions">
               <SaveMenu busy={saving} onSave={(format) => void save(format)} />
+              {items.length || result.comparison?.fixed.length ? <button type="button" onClick={onRetest}>Retest failures</button> : null}
               <button type="button" onClick={onAgain}>Scan again</button>
             </div>
           </div>
@@ -67,15 +75,18 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
           <Problem error={error} />
           <Tally counts={{ high: summary.high, medium: summary.medium, low: summary.low, review: summary.needsReview }} picked={tone} onPick={(next) => {
             setTone(next);
+            setKind(undefined);
             setPicked(undefined);
             if (next) toFindings();
           }} />
+          {result.comparison ? <Changes comparison={result.comparison} /> : null}
           {rows.length ? (
             <section aria-labelledby="section-title">
               <h2 id="section-title">Cross-section of your API</h2>
               <p className="quiet">Each layer is an endpoint and each block is one request. A block drops where the API failed, and further is worse. Hollow blocks need a person to check them.</p>
               <Layers rows={rows} onPick={(id) => {
                 setTone(undefined);
+                setKind(undefined);
                 setPicked(items.find((item) => item.id === id)?.key);
                 toFindings();
               }} />
@@ -85,11 +96,34 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
       </div>
 
       <div className="wide">
+        {repeated.length ? (
+          <section>
+            <h2>{PATTERNS_TITLE}</h2>
+            <p className="quiet">{PATTERNS_NOTE}</p>
+            <ul className="kinds">
+              {repeated.map((each) => (
+                <li key={each.text}>
+                  <button type="button" className={`finding ${toneOf(each)}`} aria-pressed={kind === each.text} onClick={() => {
+                    setKind(each.text);
+                    setTone(undefined);
+                    setPicked(undefined);
+                    toFindings();
+                  }}><span className="hidden">{labelOf(each)}: </span>{each.text} <span className="quiet">{patternCount(each)}</span></button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         {items.length ? (
           <section className="findings-section">
-            <h2 ref={findingsHeading} tabIndex={-1}>{tone ? `${TONES.find(([t]) => t === tone)![1]} findings` : 'Findings'}</h2>
-            <p className="quiet">{tone ? <>{MEANING.get(TONES.find(([t]) => t === tone)![1])} <button type="button" className="link" onClick={() => setTone(undefined)}>Show all findings</button></> : NOTICE}</p>
-            <Findings key={tone ?? 'all'} items={wanted} picked={picked} onPick={setPicked} />
+            <h2 ref={findingsHeading} tabIndex={-1}>{tone ? `${TONES.find(([t]) => t === tone)![1]} findings` : (kind ?? 'Findings')}</h2>
+            <p className="quiet">{tone || kind ? (
+              <>{tone ? MEANING.get(TONES.find(([t]) => t === tone)![1]) : null} <button type="button" className="link" onClick={() => {
+                setTone(undefined);
+                setKind(undefined);
+              }}>Show all findings</button></>
+            ) : NOTICE}</p>
+            <Findings key={tone ?? kind ?? 'all'} items={wanted} picked={picked} onPick={setPicked} />
           </section>
         ) : <p className="quiet notice">{NOTICE}</p>}
 
@@ -102,6 +136,22 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
         {result.notTested.length ? <section><h2>Not tested</h2><ul>{result.notTested.map((text) => <li key={text}>{text}</li>)}</ul></section> : null}
       </div>
     </>
+  );
+}
+
+/** What changed since the earlier scan. The new failures are marked in the list of findings. */
+function Changes({ comparison }: { comparison: Comparison }) {
+  const { fixed } = comparison;
+  return (
+    <div className="changes">
+      <p><strong>{comparedWith(comparison)}:</strong> {comparisonCounts(comparison)}.</p>
+      {fixed.length ? (
+        <details className="plain" open={fixed.length <= 5}>
+          <summary>What was fixed</summary>
+          <ul>{fixed.map((f) => <li key={f.endpoint + f.test + f.explanation}><span className="id">{f.endpoint}</span> {f.test}</li>)}</ul>
+        </details>
+      ) : null}
+    </div>
   );
 }
 
@@ -153,7 +203,7 @@ function Findings({ items, picked, onPick }: { items: Item[]; picked: string | u
                     // Beside each other the list keeps the focus, so that the next finding is one key away.
                     requestAnimationFrame(() => list.current?.offsetParent === null && (detail.current?.focus(), detail.current?.scrollIntoView()));
                   }}>
-                    <span className="hidden">{labelOf(each.findings[0]!)}: </span>{each.testCase.name}
+                    <span className="hidden">{labelOf(each.findings[0]!)}: </span>{each.testCase.name}{each.isNew ? <strong className="new"> New</strong> : null}
                   </button>
                 </li>
               ))}

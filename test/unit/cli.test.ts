@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -50,6 +50,12 @@ describe('scan', () => {
     expect([code, readdirSync(join(dir, 'faultline-report')).sort()]).toEqual([0, ['report.html', 'report.json', 'report.md']]);
     expect(out).toContain('No failures found');
     expect(out).toContain('report.html');
+  });
+
+  test('--junit writes one more file, also in a folder that does not exist yet', async () => {
+    status = 500;
+    expect((await cli(['scan', spec(), '--base-url', await serve(), '--rate', '1000', '--junit', 'ci/faultline.xml'])).code).toBe(1);
+    expect(readFileSync(join(dir, 'ci/faultline.xml'), 'utf8')).toContain('<failure type="server-error"');
   });
 
   test('exits 1 on a confirmed high-severity failure, unless told not to', async () => {

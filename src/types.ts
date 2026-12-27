@@ -203,6 +203,24 @@ export interface Leftover {
   why: string;
 }
 
+/** What changed since an earlier scan. */
+export interface Comparison {
+  /** When the earlier scan started. */
+  with: string;
+  fresh: ComparedFinding[];
+  fixed: ComparedFinding[];
+  remaining: number;
+  /** Earlier findings whose case gave no clear answer this time, or did not run. */
+  unchecked: number;
+}
+export interface ComparedFinding {
+  endpoint: string;
+  test: string;
+  severity: Severity;
+  status: Finding['status'];
+  explanation: string;
+}
+
 export interface ScanResult {
   schemaVersion: 1;
   startedAt: string;
@@ -217,6 +235,7 @@ export interface ScanResult {
   credentialsRefused: boolean;
   /** Set when the scan was allowed to create test data or asked to remove it. */
   testData?: TestData;
+  comparison?: Comparison;
   summary: Summary;
 }
 
@@ -256,6 +275,17 @@ export interface ScanOptions {
   exclude: string[];
   params: Record<string, string>;
   otherIds: Record<string, string>;
+  /** Sends the valid requests, and of the other cases only those that failed in this earlier scan. */
+  retest?: EarlierScan;
+}
+
+/** What is needed of an earlier scan. A report file may be older than this version. */
+export interface EarlierScan {
+  startedAt: string;
+  stoppedEarly?: string;
+  baseUrl: string;
+  api: { title: string };
+  endpoints: { endpoint: { id: string }; cases: Pick<CaseResult, 'name' | 'generator' | 'outcome' | 'findings'>[] }[];
 }
 
 export interface PlannedCase {

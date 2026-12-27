@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import express, { type ErrorRequestHandler } from 'express';
 import { looksLikeProduction } from '../cli/safety.ts';
+import { compare, isComparable } from '../compare.ts';
 import { inspect, LoaderError, plan, scan, UsageError } from '../engine.ts';
 import { buildReports } from '../reporter/index.ts';
 import { LatexError, toPdf } from '../reporter/pdf.ts';
@@ -30,6 +31,8 @@ export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui',
   let hosts: string[] = [];
   let running: AbortController | undefined;
   let last: ScanResult | undefined;
+  /** The last scan that was not a retest. */
+  let full: ScanResult | undefined;
   let sample: Promise<SampleApi> | undefined;
 
   const app = express().disable('x-powered-by');
@@ -61,6 +64,11 @@ export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui',
   app.post('/api/scan', async (req, res) => {
     const options = readOptions(req.body);
     if (URL.canParse(options.baseUrl) && looksLikeProduction(options.baseUrl) && req.body.confirmedProduction !== true) throw new UsageError('This looks like a production API.', 'Tick the box that says you accept this, or use a test server.');
+    const earlier = full;
+    if (req.body.retest === true) {
+      if (!earlier) throw new UsageError('There is no earlier scan to repeat.', 'Run a full scan first.');
+      options.retest = earlier;
+    }
     if (running) return void res.status(409).json({ error: 'A scan is already running.', suggestion: 'Wait for it to finish, or stop it first.' });
     const controller = new AbortController();
     running = controller;
@@ -71,7 +79,12 @@ export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui',
       if (!res.writableEnded && !res.destroyed) res.write(`${JSON.stringify(event.type === 'finished' ? { ...event, result: slim(event.result) } : event)}\n`);
     };
     try {
-      last = await scan(options, send, controller.signal);
+      // The comparison belongs to the result, so the last event waits for it.
+      const result = await scan(options, (event) => event.type !== 'finished' && send(event), controller.signal);
+      if (earlier && (options.retest || isComparable(earlier, result))) result.comparison = compare(earlier, result);
+      last = result;
+      if (!options.retest) full = result;
+      send({ type: 'finished', result });
       res.end();
     } catch (error) {
       if (!res.headersSent) throw error;

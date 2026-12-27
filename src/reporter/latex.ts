@@ -1,6 +1,7 @@
+import { PATTERNS_TITLE, patternCount, patterns } from './patterns.ts';
 import type { CaseResult, Finding, ScanResult } from '../types.ts';
 import { MARK, PALETTES } from './brand.ts';
-import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
+import { byWeight, comparedWith, comparisonLines, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
 import { BLOCK, blocks, HEIGHT, tracePoints } from './trace.ts';
 
 const MAX_CHARS = 1500;
@@ -186,6 +187,8 @@ ${latex(middle(api.title, 200))}, tested at ${latex(middle(result.baseUrl, 200))
 \\vbox to0pt{\\kern-20mm\\kern-\\topskip\\hbox to0pt{\\kern-20mm\\begin{pgfpicture}\\pgfsetfillcolor{deepground}\\pgfpathmoveto{\\pgfpoint{0pt}{0pt}}\\pgfpathlineto{\\pgfpoint{\\paperwidth}{0pt}}\\pgfpathlineto{\\pgfpoint{\\paperwidth}{-\\HeadHeight}}\\pgfpathlineto{\\pgfpoint{.46\\paperwidth}{-\\HeadHeight}}\\pgfpathlineto{\\pgfpoint{.46\\paperwidth-9pt}{-\\HeadHeight-24pt}}\\pgfpathlineto{\\pgfpoint{0pt}{-\\HeadHeight-24pt}}\\pgfpathclose\\pgfusepath{fill}\\end{pgfpicture}\\hss}\\vss}
 \\nointerlineskip\\usebox\\Head\\par\\vskip50pt
 ${alerts.map((text) => `{\\color{high}\\bfseries ${t(text)}\\par}\\vskip4pt\n`).join('')}${NOTICE} Long texts are cut here and response headers are left out: the web report has them in full.\\par
+${result.comparison ? list(t(comparedWith(result.comparison)), comparisonLines(result).map(t)) : ''}
+${list(PATTERNS_TITLE, patterns(result).map((p) => `{\\bfseries ${labelOf(p)}.} ${t(p.text)}: ${patternCount(p)}`))}
 ${endpoints.length ? `\\Section{Cross-section of your API}
 {\\color{quiet}Each layer is an endpoint and each block is one request. A block drops where the API failed, and further is worse. Hollow blocks need a person to check them.\\par}\\vskip8pt
 ${endpoints.map((each, i) => `\\Layer{\\hyperlink{e${i}}{${latex(middle(each.endpoint.id)).replaceAll('\\B ', '')}}}{${layer(each.cases, (i % 3) + 1, longest)}}`).join('\n')}` : ''}

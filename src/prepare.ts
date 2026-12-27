@@ -168,6 +168,7 @@ export async function prepare(options: ScanOptions): Promise<Prepared> {
   if (prefixes.length && prefixes.every((prefix) => prefix && !path.endsWith(prefix))) api.warnings.push(`The docs say the API is under "${prefixes[0]}", but the base URL does not end with it. If most requests give 404, use ${options.baseUrl.replace(/\/$/, '')}${prefixes[0]}`);
 
   const notTested: string[] = [];
+  if (options.retest) notTested.push('Everything that passed last time. Only the cases that failed were sent again, with one valid request per endpoint.');
   const left = api.endpoints.length - chosen.length;
   if (left) notTested.push(`${left} endpoint${left === 1 ? '' : 's'} left out by --include, --exclude or --method.`);
   if (options.readOnly) notTested.push('Requests that change data, because this is a read-only scan.');

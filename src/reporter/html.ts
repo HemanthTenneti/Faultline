@@ -1,12 +1,13 @@
 import type { CaseResult, Finding } from '../types.ts';
 import { MARK, tokens } from './brand.ts';
-import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
+import { byWeight, comparedWith, comparisonLines, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
+import { PATTERNS_NOTE, PATTERNS_TITLE, patternCount, patterns } from './patterns.ts';
 import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { blocks, HEIGHT, tracePoints, widthOf } from './trace.ts';
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const e = (text: string): string => text.replace(/[&<>"']/g, (char) => ENTITIES[char]!);
-const toneOf = (finding: Finding): string => (finding.status === 'needs-review' ? 'review' : finding.severity);
+const toneOf = (finding: Pick<Finding, 'status' | 'severity'>): string => (finding.status === 'needs-review' ? 'review' : finding.severity);
 
 const STYLE = `${tokens()}
 *,::before,::after{box-sizing:border-box}
@@ -47,6 +48,7 @@ summary:hover{background:var(--surface)}
 .body h3{font-size:.95rem;font-weight:700;margin:1.2rem 0 .35rem}
 pre{margin:0;padding:.9rem 1rem;border-radius:8px;background:var(--surface);font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:26rem;overflow:auto}
 ul.plain{padding-left:1.1rem;margin:.25rem 0 1rem;max-width:66ch;overflow-wrap:anywhere}
+.kinds{list-style:none;padding:0;margin:.75rem 0 1rem;max-width:66ch}.kinds li{padding:.6rem 0;border-bottom:1.5px solid var(--line)}.kinds .quiet{display:block}
 .end{padding-block:1.75rem 5rem}
 @media(max-width:40rem){.layers li{grid-template-columns:1fr;gap:.3rem;margin-bottom:.7rem}.body{padding-left:.25rem}}
 @media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}details{break-inside:avoid}pre{max-height:none}}
@@ -76,6 +78,7 @@ const list = (title: string, items: string[]): string => (items.length ? `<h2>${
 export function toHtml(result: ScanResult): string {
   const { summary, api } = result;
   const endpoints = tested(result);
+  const repeated = patterns(result);
   const longest = Math.max(1, ...endpoints.map((each) => each.cases.length));
   const counts: [string, number, string][] = [['High', summary.high, 'high'], ['Medium', summary.medium, 'medium'], ['Low', summary.low, 'low'], ['Needs review', summary.needsReview, 'review'], ['Inconclusive', summary.inconclusive, ''], ['Cases run', summary.casesRun, '']];
   return `<!doctype html>
@@ -93,6 +96,8 @@ ${endpoints.length ? `<h2>Cross-section of your API</h2><p class="quiet">Each la
 </div></div>
 <div class="wide end">
 <p class="quiet">${NOTICE}</p>
+${result.comparison ? list(e(comparedWith(result.comparison)), comparisonLines(result).map(e)) : ''}
+${repeated.length ? `<h2>${PATTERNS_TITLE}</h2><p class="quiet">${PATTERNS_NOTE}</p><ul class="kinds">${repeated.map((p) => `<li class="${toneOf(p)}"><span class="label">${e(labelOf(p))}</span> ${e(p.text)} <span class="quiet">${patternCount(p)}</span></li>`).join('')}</ul>` : ''}
 ${endpoints
   .map((endpoint, i) => {
     const notes = unclear(endpoint);

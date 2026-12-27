@@ -1,4 +1,4 @@
-import type { CaseResult, Finding, TestData } from '../types.ts';
+import type { CaseResult, ComparedFinding, Comparison, Finding, TestData } from '../types.ts';
 import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { LEVEL } from './trace.ts';
 
@@ -7,7 +7,7 @@ export const NOTICE = 'This report holds real responses from the API. Passwords,
 const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 export { count };
 
-export const labelOf = (finding: Finding): string => (finding.status === 'needs-review' ? `Needs review (${finding.severity})` : finding.severity.charAt(0).toUpperCase() + finding.severity.slice(1));
+export const labelOf = (finding: Pick<Finding, 'severity' | 'status'>): string => (finding.status === 'needs-review' ? `Needs review (${finding.severity})` : finding.severity.charAt(0).toUpperCase() + finding.severity.slice(1));
 
 /** Confirmed and severe first. */
 const weight = (finding: Finding): number => LEVEL[finding.severity] + (finding.status === 'confirmed' ? 4 : 0);
@@ -24,13 +24,14 @@ export const tested = (result: ScanResult): EndpointResult[] =>
 export const skipped = (result: ScanResult): EndpointResult[] => result.endpoints.filter((e) => e.baseline === 'skipped');
 
 /** The result in one sentence. */
-export function verdict({ summary, endpoints }: ScanResult): string {
+export function verdict({ summary, endpoints, comparison }: ScanResult): string {
   const severity = (['high', 'medium', 'low'] as const).find((s) => summary[s]);
   if (severity) {
     const affected = endpoints.filter((e) => e.cases.some((c) => c.findings.some((f) => f.status === 'confirmed' && f.severity === severity))).length;
     return `${count(summary[severity], `${severity}-severity failure`)} in ${affected} of ${count(summary.endpointsTested, 'endpoint')}`;
   }
   if (!endpoints.some((e) => e.baseline === 'passed')) return 'No endpoint accepted a valid request, so nothing could be tested properly';
+  if (comparison?.fixed.length && !comparison.fresh.length && !comparison.remaining && !comparison.unchecked) return comparison.fixed.length === 1 ? 'The earlier failure is fixed' : `All ${comparison.fixed.length.toLocaleString('en-US')} earlier failures are fixed`;
   return summary.needsReview ? `No failures found, but ${count(summary.needsReview, 'result needs', 'results need')} a person to look` : 'No failures found';
 }
 
@@ -73,6 +74,15 @@ export function testDataLines({ testData }: { testData?: TestData }): string[] {
     for (const [why, what] of reasons) lines.push(`Not removed: ${what.slice(0, SHOWN).join(', ')}${what.length > SHOWN ? ` and ${what.length - SHOWN} more` : ''}. Reason: ${why.replace(/\.$/, '')}.`);
   }
   return lines;
+}
+
+export const comparedWith = ({ with: date }: Comparison): string => `Since the scan of ${when(date)}`;
+export const comparisonCounts = ({ fresh, fixed, remaining, unchecked }: Comparison): string => `${fresh.length} new, ${fixed.length} fixed, ${remaining} still there${unchecked ? `, ${unchecked} not checked again` : ''}`;
+/** What changed since the earlier scan. */
+export function comparisonLines({ comparison }: { comparison?: Comparison }): string[] {
+  if (!comparison) return [];
+  const lines = (label: string, list: ComparedFinding[]) => [...list.slice(0, SHOWN).map((f) => `${label}: ${f.endpoint}, ${f.test} (${labelOf(f).toLowerCase()})`), ...(list.length > SHOWN ? [`and ${list.length - SHOWN} more that are ${label.toLowerCase()}`] : [])];
+  return [`${comparisonCounts(comparison)}.`, ...lines('New', comparison.fresh), ...lines('Fixed', comparison.fixed)];
 }
 
 export const requestText = ({ request }: CaseResult): string => [`${request.method} ${request.url}`, ...Object.entries(request.headers).map(([name, value]) => `${name}: ${value}`), ...(request.body === undefined ? [] : ['', request.body])].join('\n');

@@ -1,5 +1,6 @@
 import type { ScanResult } from '../types.ts';
-import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
+import { byWeight, comparedWith, comparisonLines, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
+import { PATTERNS_NOTE, PATTERNS_TITLE, patternCount, patterns } from './patterns.ts';
 
 /** Text from the API or its docs, made harmless outside a code block. */
 const inline = (text: string): string => text.replace(/\s+/g, ' ').replace(/[\\`*_[\]<>|#~]/g, '\\$&');
@@ -33,6 +34,11 @@ export function toMarkdown(result: ScanResult): string {
     `| Endpoints skipped | ${summary.endpointsSkipped} |`,
     '',
   ];
+
+  if (result.comparison) lines.push(`## ${comparedWith(result.comparison)}`, '', ...comparisonLines(result).map((line) => `- ${inline(line)}`), '');
+
+  const repeated = patterns(result);
+  if (repeated.length) lines.push(`## ${PATTERNS_TITLE}`, '', PATTERNS_NOTE, '', ...repeated.map((p) => `- **${labelOf(p)}.** ${inline(p.text)}: ${patternCount(p)}`), '');
 
   for (const endpoint of tested(result)) {
     lines.push(`## ${inline(endpoint.endpoint.id)}`, '', ...(endpoint.endpoint.summary ? [inline(endpoint.endpoint.summary), ''] : []), endpointLine(endpoint), '');

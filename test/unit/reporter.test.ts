@@ -1,5 +1,9 @@
 import { parse } from 'node-html-parser';
 import { describe, expect, test } from 'vitest';
+import { verdict } from '../../src/reporter/common.ts';
+import { patterns } from '../../src/reporter/patterns.ts';
+import { toJunit } from '../../src/reporter/junit.ts';
+import { GENERATORS } from '../../src/generator/index.ts';
 import { buildReports } from '../../src/reporter/index.ts';
 import { exitCode, summarise } from '../../src/reporter/summary.ts';
 import { tracePoints } from '../../src/reporter/trace.ts';
@@ -20,6 +24,74 @@ const sample = result([
   { endpoint: endpoint('POST /users'), baseline: 'passed', omittedCases: 4, cases: [testCase('valid request'), testCase('email: missing', [finding(), finding({ kind: 'leak', severity: 'medium', explanation: 'The response shows a stack trace.', evidence: 'at x.js:1:2' })]), testCase('age: null', [finding({ kind: 'validation-gap', severity: 'medium', status: 'needs-review' })]), testCase('b', [], { outcome: 'inconclusive', note: 'Too many requests.' })] },
   { endpoint: endpoint('POST /files'), baseline: 'skipped', note: 'File uploads are not supported.', omittedCases: 0, cases: [] },
 ]);
+
+test('the headline says when every earlier failure is fixed, and only then', () => {
+  const clean = [{ endpoint: endpoint('POST /a'), baseline: 'passed' as const, omittedCases: 0, cases: [testCase('c')] }];
+  const fixed = { endpoint: 'POST /a', test: 'c', severity: 'high' as const, status: 'confirmed' as const, explanation: 'x' };
+  const comparison = { with: '2026-01-01T00:00:00.000Z', fresh: [], fixed: [fixed], remaining: 0, unchecked: 0 };
+  expect(verdict(result(clean, { comparison }))).toBe('The earlier failure is fixed');
+  expect(verdict(result(clean, { comparison: { ...comparison, fixed: [fixed, fixed] } }))).toBe('All 2 earlier failures are fixed');
+  expect(verdict(result(clean, { comparison: { ...comparison, unchecked: 1 } }))).toBe('No failures found');
+  expect(verdict(result(clean, { comparison: { ...comparison, fixed: [] } }))).toBe('No failures found');
+});
+
+describe('failures of the same kind', () => {
+  const many = (id: string, names: string[], extra: Partial<Finding> = {}, generator = 'null-values'): EndpointResult => ({ endpoint: endpoint(id), baseline: 'passed', omittedCases: 0, cases: names.map((name) => testCase(name, [finding(extra)], { generator })) });
+
+  test('are counted together, worst first', () => {
+    const found = patterns(result([
+      many('POST /a', ['a: null', 'b: null']),
+      many('POST /b', ['a: null']),
+      many('POST /c', ['x', 'y', 'z', 'q'], { kind: 'validation-gap', severity: 'medium' }, 'wrong-types'),
+      many('POST /d', ['once'], {}, 'malformed-body'),
+    ]));
+    expect(found.map(({ text, cases, endpoints, severity, status }) => ({ text, cases, endpoints, severity, status }))).toEqual([
+      { text: 'Null values crash the server', cases: 3, endpoints: 2, severity: 'high', status: 'confirmed' },
+      { text: 'Values of the wrong type are accepted, although the docs forbid them', cases: 4, endpoints: 1, severity: 'medium', status: 'confirmed' },
+    ]);
+  });
+
+  test('a generator that somebody added needs no entry here', () => {
+    expect(patterns(result([many('POST /a', ['1', '2', '3'], {}, 'emoji')]))[0]!.text).toBe('Cases of "emoji" crash the server');
+  });
+
+  test('every generator and every kind of finding has words', () => {
+    for (const { id } of GENERATORS) expect(patterns(result([many('POST /a', ['1', '2', '3'], {}, id)]))[0]!.text).not.toContain('"');
+  });
+
+  test('every report shows them', () => {
+    const reports = buildReports(result([many('POST /a', ['a', 'b', 'c'])]));
+    for (const text of [reports.html, reports.markdown]) expect(text).toMatch(/Null values crash the server.*3 cases on 1 endpoint/s);
+  });
+});
+
+describe('JUnit', () => {
+  test('a finding that fails the scan is a failure, and the rest is not', () => {
+    const suites = parse(toJunit(sample, 'high')).querySelector('testsuites')!;
+    expect([suites.getAttribute('tests'), suites.getAttribute('failures'), suites.getAttribute('skipped')]).toEqual(['5', '1', '2']);
+    const failure = suites.querySelector('failure')!;
+    expect(failure.getAttribute('message')).toContain('crashed with a 500');
+    expect(failure.text).toContain("curl -X POST 'http://x/users'");
+    expect(toJunit(sample, 'never')).not.toContain('<failure');
+  });
+
+  test('with --compare only new failures count', () => {
+    const fresh = { endpoint: 'POST /users', test: 'email: missing', severity: 'high' as const, status: 'confirmed' as const, explanation: 'x' };
+    const comparison = { with: '2026-01-01T00:00:00.000Z', fresh: [], fixed: [], remaining: 1, unchecked: 0 };
+    expect(toJunit({ ...sample, comparison }, 'high', true)).not.toContain('<failure');
+    expect(toJunit({ ...sample, comparison: { ...comparison, fresh: [fresh] } }, 'high', true)).toContain('<failure');
+  });
+
+  test('text from the API cannot break the file', () => {
+    const evil = result([{ endpoint: endpoint('POST /a'), baseline: 'passed', omittedCases: 0, cases: [testCase(`${EVIL} ]]> \u0000\u001b\ud800 "`, [finding({ explanation: EVIL })], { curl: ']]>\u0007<x>' })] }]);
+    const text = toJunit(evil, 'high');
+    expect(text).not.toMatch(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ud800-\udfff]/);
+    expect(text).not.toContain('<script');
+    expect(parse(text).querySelectorAll('testcase')).toHaveLength(1);
+  });
+
+  test('a scan that stopped early is an error', () => expect(toJunit({ ...sample, stoppedEarly: 'The API stopped answering.' }, 'high')).toMatch(/<error message="The API stopped answering\."/));
+});
 
 describe('summary', () => {
   test('counts confirmed findings by severity, and the rest apart', () => {

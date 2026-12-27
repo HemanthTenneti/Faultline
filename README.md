@@ -58,6 +58,18 @@ faultline scan openapi.yaml --base-url http://localhost:3000
 
 The reports are written to `faultline-report/` as Markdown, HTML and JSON.
 
+### Check a fix
+
+After you fix something, send only what failed last time:
+
+```bash
+faultline scan openapi.yaml --base-url http://localhost:3000 --retest
+```
+
+This also sends one valid request to each endpoint, and says what is fixed and what is still there. The browser has a "Retest failures" button for it. The report goes to `faultline-report/retest/`, so the full report stays and you can retest as often as you like.
+
+A new full scan compares itself with the report it replaces: how many failures are new, how many are fixed, and which.
+
 ### PDF
 
 Add `--pdf` to get the report as a PDF too, or choose PDF under "Save report" in the browser. This needs LaTeX. [Tectonic](https://tectonic-typesetting.github.io) is the smallest way to get it:
@@ -91,6 +103,9 @@ Put credentials in environment variables, so that they stay out of your shell hi
 | `--other-id /orders:id=7` | Names another user's record, to test whether your login can open it |
 | `--rate 2` | Sends at most 2 requests per second. The default is 5 |
 | `--fail-on medium` | Also exits with code 1 for medium findings |
+| `--retest` | Sends only what failed in the last full scan |
+| `--compare old/report.json` | Compares with an earlier scan, and exits with code 1 only for new failures |
+| `--junit results.xml` | Also writes the result as JUnit XML |
 
 `faultline scan --help` lists all of them.
 
@@ -122,7 +137,15 @@ If your API answers a create request with a record that already existed, Faultli
 | 1 | Failures found |
 | 2 | The scan could not do its job, for example because the login was refused |
 
-`--json` prints the full result to standard output and messages to standard error.
+`--json` prints the full result to standard output and messages to standard error. `--junit results.xml` writes a file that GitLab, Jenkins and most other CI services can show as test results. A test fails there exactly when it would give exit code 1.
+
+An API that already has failures would fail every build. To stop only new ones, keep the `report.json` of a scan you accept in your repository and pass it with `--compare`:
+
+```bash
+faultline scan openapi.yaml --base-url http://localhost:3000 --compare accepted.json --junit results.xml
+```
+
+`report.json` holds real responses, so read it before you commit it.
 
 ## Before you scan
 
@@ -163,6 +186,8 @@ Each endpoint first gets one valid request. If that fails, the report says so an
 | High | The API crashed, or let someone in without a login |
 | Medium | The API accepted input its docs forbid, answered in a form the docs do not describe, or showed internal details |
 | Low | A small difference between the API and its docs |
+
+When three or more failures are of the same kind, such as null values that crash the server, the report counts them together at the top. They often have one cause.
 
 Findings that Faultline cannot be sure about are marked **needs review**. Injection probes and access to other users' records always are, because only a person can tell whether they are real.
 
