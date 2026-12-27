@@ -16,6 +16,8 @@ export interface Io {
   env: Record<string, string | undefined>;
   /** True if a person is watching in a terminal. */
   interactive: boolean;
+  /** Whether each stream shows colours. */
+  color?: { out: boolean; err: boolean };
   cwd: string;
   sleep: (ms: number) => Promise<void>;
   signal?: AbortSignal;
@@ -111,10 +113,16 @@ const fromCwd = (docs: string, cwd: string) => (/^[a-z][a-z\d+.-]*:\/\//i.test(d
 /** Text from the docs or the API could otherwise move the cursor or clear the screen. */
 const safe = (text: string): string => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
+/** The terminal's own red, yellow, blue and magenta, so that they fit its theme. */
+const COLORS = { high: 31, medium: 33, low: 34, review: 35 } as const;
+type Paint = (color: keyof typeof COLORS, text: string) => string;
+const painter = (on: boolean | undefined): Paint => (color, text) => (on ? `\u001b[1;${COLORS[color]}m${text}\u001b[0m` : text);
+
 async function guardProduction(baseUrl: string, confirmed: boolean, io: Io): Promise<boolean> {
   if (!looksLikeProduction(baseUrl)) return true;
   const bar = '!'.repeat(72);
-  io.err(`\n${bar}\n  THIS LOOKS LIKE A PRODUCTION API: ${new URL(baseUrl).host}\n  Faultline sends broken and hostile input and creates records.\n  Use a test server unless you own this API and accept that.\n${bar}\n\n`);
+  const title = painter(io.color?.err)('high', `THIS LOOKS LIKE A PRODUCTION API: ${new URL(baseUrl).host}`);
+  io.err(`\n${bar}\n  ${title}\n  Faultline sends broken and hostile input and creates records.\n  Use a test server unless you own this API and accept that.\n${bar}\n\n`);
   if (confirmed) return true;
   if (!io.interactive) {
     io.err('Stopped. Pass --yes if you really mean to test this address.\n');
@@ -141,19 +149,20 @@ function progress(io: Io): (event: ScanEvent) => void {
   };
 }
 
-function printResult(result: ScanResult, reportDir: string): string {
+function printResult(result: ScanResult, reportDir: string, paint: Paint): string {
   const { summary } = result;
-  const lines = [`${verdict(result)}.`, `${summary.high} high, ${summary.medium} medium, ${summary.low} low, ${summary.needsReview} to review. ${count(summary.casesRun, 'case')} on ${count(summary.endpointsTested, 'endpoint')} in ${duration(result.durationMs)}.`];
-  if (result.stoppedEarly) lines.push('', result.stoppedEarly);
+  const tally = ([['high', summary.high, 'high'], ['medium', summary.medium, 'medium'], ['low', summary.low, 'low'], ['review', summary.needsReview, 'to review']] as const).map(([color, n, name]) => (n ? paint(color, `${n} ${name}`) : `${n} ${name}`)).join(', ');
+  const lines = [`${verdict(result)}.`, `${tally}. ${count(summary.casesRun, 'case')} on ${count(summary.endpointsTested, 'endpoint')} in ${duration(result.durationMs)}.`];
+  if (result.stoppedEarly) lines.push('', safe(result.stoppedEarly));
   if (result.credentialsRefused) lines.push('', 'The supplied credentials were refused by every endpoint that needs them.');
-  if (!summary.endpointsTested) for (const { endpoint, note } of skipped(result).slice(0, 5)) if (note) lines.push('', `${endpoint.id}: ${note}`);
+  if (!summary.endpointsTested) for (const { endpoint, note } of skipped(result).slice(0, 5)) if (note) lines.push('', safe(`${endpoint.id}: ${note}`));
   const testData = testDataLines(result);
-  if (testData.length) lines.push('', ...testData);
+  if (testData.length) lines.push('', ...testData.map(safe));
   const top = tested(result).flatMap((e) => e.cases.flatMap((c) => c.findings.map((finding) => ({ finding, name: c.name, id: e.endpoint.id })))).sort((a, b) => byWeight(a.finding, b.finding));
   if (top.length) lines.push('');
-  for (const { finding, name, id } of top.slice(0, 10)) lines.push(`  ${labelOf(finding)}  ${id}, ${name}`, `      ${finding.explanation}`);
+  for (const { finding, name, id } of top.slice(0, 10)) lines.push(`  ${paint(finding.status === 'needs-review' ? 'review' : finding.severity, labelOf(finding))}  ${safe(`${id}, ${name}`)}`, `      ${safe(finding.explanation)}`);
   if (top.length > 10) lines.push(`  and ${top.length - 10} more in the report.`);
-  lines.push('', `Report: ${join(reportDir, FILES.html)} (also ${FILES.markdown} and ${FILES.json})`, '');
+  lines.push('', `Report: ${safe(join(reportDir, FILES.html))} (also ${FILES.markdown} and ${FILES.json})`, '');
   return lines.join('\n');
 }
 
@@ -222,7 +231,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       const dir = resolve(io.cwd, flags.out);
       await mkdir(dir, { recursive: true });
       await Promise.all((Object.keys(FILES) as (keyof typeof FILES)[]).map((format) => writeFile(join(dir, FILES[format]), reports[format])));
-      const text = safe(printResult(result, relative(io.cwd, dir) || '.'));
+      const text = printResult(result, relative(io.cwd, dir) || '.', painter(flags.json ? io.color?.err : io.color?.out));
       if (flags.json) {
         io.err(text);
         io.out(reports.json);

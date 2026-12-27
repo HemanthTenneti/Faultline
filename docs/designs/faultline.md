@@ -484,7 +484,7 @@ interface CaseResult {
 
 ### Changes made while building
 
-*   **More files.** `src/generator/check.ts`, `src/schema/wire.ts`, `src/runner/redact.ts`, `src/scanner.ts`, `src/prepare.ts`, `src/cli/bin.ts`, `src/reporter/common.ts`, `src/reporter/trace.ts`, `src/server/options.ts`, `ui/src/settings.ts`, `ui/src/types.ts`, `ui/src/Trace.tsx`, `ui/src/Problem.tsx`. Each splits off something that had grown a second use or its own tests.
+*   **More files.** `src/generator/check.ts`, `src/schema/wire.ts`, `src/runner/redact.ts`, `src/scanner.ts`, `src/prepare.ts`, `src/cli/bin.ts`, `src/reporter/common.ts`, `src/reporter/trace.ts`, `src/server/options.ts`, `ui/src/settings.ts`, `ui/src/types.ts`, `ui/src/Problem.tsx`. Each splits off something that had grown a second use or its own tests.
 *   **Valid request.** Optional query and header parameters are left out, because filters hide records whose IDs are needed later. If it is refused with 400, 404, 409 or 422, a second attempt sends only the required fields and a third uses the documented examples word for word, with their nulls and empty lists and without the optional fields they leave out. 404 and 409 count because a made-up reference to another record is often refused that way.
 *   **Access checks are never dropped as duplicates.** The end-to-end test showed that "another user's record" can be the same request as a boundary case.
 *   **Oversized bodies.** A network error during a very large upload is inconclusive, not a crash.
@@ -496,6 +496,8 @@ interface CaseResult {
 *   **Base URL.** An address that holds a user name or password is refused, because reports show the address.
 *   **Secret names in responses.** Every text and number below a name such as `tokens` or `secret` is hidden, also inside lists and objects.
 *   **Method filter, test data and clean-up** were added after the first release. `ResourcePool` keeps the records that a create request made, in order. It leaves out IDs that a list showed earlier, and IDs that a second create returned with a status other than 201, because such an API returns existing records. Clean-up runs in `src/scanner.ts` after the scan, also after a cancelled one. It makes two rounds, so that a record refused because of a dependent one gets a second try, and stops after three requests without an answer.
+
+*   **Brand.** `src/reporter/brand.ts` holds the logo and three colour sets (light, dark, and the deep green result block), and both the web report and the interface take their CSS variables from it. The idea is rock layers with a fault through them: `src/reporter/trace.ts` draws one layer per endpoint and one block per request, and a block drops further the worse the finding is. Hollow blocks need review. `ui/src/Layers.tsx`, `Strata.tsx`, `Mark.tsx` and `Tally.tsx` draw it in the browser. Tests check the contrast of every text colour. The interface ships its own fonts (Archivo and JetBrains Mono); the web report uses system fonts, so that it stays one small file. The terminal uses its own red, yellow, blue and magenta, and none if `NO_COLOR` is set or the output goes to a file.
 
 ### Verification Plan
 

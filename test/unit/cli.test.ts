@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, test } from 'vitest';
-import { main } from '../../src/cli/index.ts';
+import { main, type Io } from '../../src/cli/index.ts';
 
 let dir: string;
 let server: Server | undefined;
@@ -23,15 +23,28 @@ async function serve(): Promise<string> {
   await new Promise<void>((done) => server!.listen(0, '127.0.0.1', done));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }
-async function cli(args: string[], env: Record<string, string> = {}, interactive = false) {
+async function cli(args: string[], env: Record<string, string> = {}, interactive = false, color?: Io['color']) {
   let out = '';
   let err = '';
-  const code = await main(args, { out: (t) => void (out += t), err: (t) => void (err += t), env, interactive, cwd: dir, sleep: async () => {} });
+  const code = await main(args, { out: (t) => void (out += t), err: (t) => void (err += t), env, interactive, cwd: dir, sleep: async () => {}, ...(color && { color }) });
   return { code, out, err };
 }
 const spec = () => join(dir, 'api.json');
 
 describe('scan', () => {
+  test('colours severities only where the terminal shows colours, and never lets the API add its own codes', async () => {
+    status = 500;
+    writeFileSync(join(dir, 'api.json'), JSON.stringify({ openapi: '3.1.0', info: { title: 'Tiny', version: '1' }, paths: { '/a\u001b[2J': { get: { responses: {} } } } }));
+    const url = await serve();
+    const args = ['scan', spec(), '--base-url', url, '--rate', '1000'];
+    expect((await cli(args)).out).not.toContain('\u001b');
+    const { out } = await cli(args, {}, false, { out: true, err: false });
+    expect(out).toContain('\u001b[1;31mHigh\u001b[0m');
+    expect(out.replace(/\u001b\[(1;3\d|0)m/g, '')).not.toContain('\u001b');
+    const json = await cli([...args, '--json'], {}, false, { out: true, err: false });
+    expect(json.out + json.err).not.toContain('\u001b');
+  });
+
   test('writes three reports and exits 0 when nothing is wrong', async () => {
     const { code, out } = await cli(['scan', spec(), '--base-url', await serve(), '--rate', '1000']);
     expect([code, readdirSync(join(dir, 'faultline-report')).sort()]).toEqual([0, ['report.html', 'report.json', 'report.md']]);

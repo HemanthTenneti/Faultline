@@ -21,7 +21,7 @@ const REPORTS = {
   md: { format: 'markdown', type: 'text/markdown', file: 'report.md' },
   json: { format: 'json', type: 'application/json', file: 'report.json' },
 } as const;
-const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const POLICY = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 /** Serves the browser interface to this machine only. Keeps the last result in memory and writes nothing. */
 export async function startUi({ port = 0, uiDir = fileURLToPath(new URL('../ui', import.meta.url)) }: { port?: number; uiDir?: string } = {}): Promise<UiServer> {

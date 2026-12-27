@@ -16,6 +16,8 @@ process.exitCode = await main(process.argv.slice(2), {
   err: (text) => void process.stderr.write(text),
   env: process.env,
   interactive: Boolean(process.stdin.isTTY && process.stderr.isTTY),
+  // hasColors is missing where output goes to a file, and it respects NO_COLOR.
+  color: { out: process.stdout.hasColors?.() ?? false, err: process.stderr.hasColors?.() ?? false },
   cwd: process.cwd(),
   sleep: (ms) => sleep(ms, undefined, { signal: controller.signal }).catch(() => {}),
   signal: controller.signal,

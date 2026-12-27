@@ -1,54 +1,63 @@
 import type { CaseResult, Finding } from '../types.ts';
+import { MARK, tokens } from './brand.ts';
 import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
 import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
-import { HEIGHT, tracePaths, tracePoints } from './trace.ts';
+import { blocks, HEIGHT, tracePoints, widthOf } from './trace.ts';
 
 const ENTITIES: Record<string, string> = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
 const e = (text: string): string => text.replace(/[&<>"']/g, (char) => ENTITIES[char]!);
 const toneOf = (finding: Finding): string => (finding.status === 'needs-review' ? 'review' : finding.severity);
 
-const STYLE = `
-:root{--paper:#eef2f1;--sheet:#fff;--ink:#16292d;--quiet:#4a6063;--line:#c9d4d3;--calm:#6d8588;--high:#a6261b;--medium:#8a5a00;--low:#2a5b82;--review:#6a4b9c;color-scheme:light}
-*{box-sizing:border-box}
-body{margin:0;background:var(--paper);color:var(--ink);font:16px/1.55 "Avenir Next","Segoe UI Variable Text","Segoe UI",Roboto,sans-serif}
-main{max-width:64rem;margin:0 auto;padding:3rem 1.5rem 5rem}
-h1{font-size:clamp(1.75rem,4.5vw,2.75rem);line-height:1.15;font-weight:600;letter-spacing:-.02em;margin:.25rem 0 1rem;max-width:22ch;text-wrap:balance}
-h2{font-size:1.25rem;font-weight:600;margin:3.5rem 0 .25rem;overflow-wrap:anywhere}
-p{margin:0 0 .75rem;max-width:72ch;overflow-wrap:anywhere}
-a{color:inherit;text-underline-offset:.2em}
-a:focus-visible,summary:focus-visible{outline:3px solid var(--low);outline-offset:2px}
+const STYLE = `${tokens()}
+*,::before,::after{box-sizing:border-box}
+html{background:var(--ground)}
+body{margin:0;color:var(--ink);font:16px/1.55 "Archivo Variable",Archivo,system-ui,"Segoe UI",Roboto,sans-serif}
+.deep{background:var(--deep);color:var(--ink)}
+.wide{max-width:80rem;margin-inline:auto;padding-inline:clamp(1.25rem,5vw,4rem)}
+.cut{padding-block:1.6rem 7rem;clip-path:polygon(0 0,100% 0,100% calc(100% - 4.5rem),46% calc(100% - 4.5rem),calc(46% - 1.7rem) 100%,0 100%)}
+.name{display:flex;align-items:center;gap:.65rem;font-size:1.25rem;font-weight:750;font-stretch:118%;letter-spacing:-.02em;margin:0 0 2.75rem}
+.name svg{width:2.1rem;height:2.1rem}
+h1{font-size:clamp(2.1rem,5vw,3.75rem);line-height:1.04;font-weight:750;font-stretch:118%;letter-spacing:-.025em;margin:0 0 1.1rem;max-width:18ch;text-wrap:balance}
+h2{font-size:1.45rem;line-height:1.2;font-weight:700;font-stretch:112%;letter-spacing:-.012em;margin:3.25rem 0 .5rem;overflow-wrap:anywhere}
+p{margin:0 0 .75rem;max-width:66ch;overflow-wrap:anywhere}
+a{color:inherit;text-decoration-thickness:1px;text-underline-offset:.25em}
+a:focus-visible,summary:focus-visible,pre:focus-visible{outline:3px solid var(--low);outline-offset:2px}
 .quiet{color:var(--quiet)}
-.alert{border-left:4px solid var(--high);background:var(--sheet);padding:.75rem 1rem}
-.counts{display:flex;flex-wrap:wrap;gap:.5rem 2.25rem;margin:1.75rem 0;padding:0}
+.id,pre{font-family:"JetBrains Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-variant-ligatures:none}
+.id{font-size:.875em;font-weight:600;overflow-wrap:anywhere}h2.id{font-size:1.2rem;letter-spacing:0;font-stretch:100%}
+.alert{border-radius:8px;background:var(--surface);box-shadow:inset 5px 0 var(--high);padding:.9rem 1.1rem .9rem 1.4rem}
+.counts{display:flex;flex-wrap:wrap;gap:1rem 2.5rem;margin:2rem 0 1.5rem;padding:0}
 .counts div{display:flex;flex-direction:column-reverse}
-.counts dt{color:var(--quiet);font-size:.9rem}
-.counts dd{margin:0;font-size:1.6rem;font-weight:600;line-height:1.2;font-variant-numeric:tabular-nums}
-.record{background:var(--sheet);margin:2rem 0;padding:.25rem 1.25rem;list-style:none}
-.record li{display:grid;grid-template-columns:minmax(10rem,17rem) 1fr;gap:1.25rem;align-items:center;border-top:1px solid var(--line);min-height:3.25rem}
-.record li:first-child{border-top:0}
-.record a{overflow-wrap:anywhere;font-size:.95rem}
-.trace{display:block;height:${HEIGHT}px;width:100%;overflow:visible}
-.trace path{fill:none;stroke:var(--calm);stroke-width:1.5;stroke-linejoin:round;vector-effect:non-scaling-stroke}
-.trace .high{stroke:var(--high);stroke-width:2.25}.trace .medium{stroke:var(--medium);stroke-width:2}.trace .low{stroke:var(--low);stroke-width:2}.trace .review{stroke:var(--review);stroke-width:2;stroke-dasharray:3 2}
-.high,.high .label{color:var(--high)}.medium,.medium .label{color:var(--medium)}.low,.low .label{color:var(--low)}.review,.review .label{color:var(--review)}
-details{background:var(--sheet);border-left:4px solid var(--line);margin:.5rem 0;color:var(--ink)}
-details.high{border-color:var(--high)}details.medium{border-color:var(--medium)}details.low{border-color:var(--low)}details.review{border-color:var(--review)}
-details:is(.high,.medium,.low,.review){color:var(--ink)}
-summary{cursor:pointer;padding:.7rem 1rem;overflow-wrap:anywhere}
-summary .label{font-weight:600;margin-right:.35rem}
-summary .why{display:block;color:var(--quiet)}
-.body{padding:0 1rem 1rem}
-.body h3{font-size:.95rem;font-weight:600;margin:1rem 0 .25rem}
-pre{margin:0;padding:.75rem;background:var(--paper);font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere;max-height:26rem;overflow:auto}
-ul.plain{padding-left:1.1rem;margin:.25rem 0 1rem;max-width:72ch;overflow-wrap:anywhere}
-@media(max-width:40rem){main{padding-top:1.75rem}.record li{grid-template-columns:1fr;gap:0;padding:.6rem 0}.record{padding:.25rem 1rem}}
-@media print{body{background:#fff}details{break-inside:avoid}}
+.counts dd{margin:0;font-size:clamp(2.4rem,5vw,3.6rem);font-weight:750;font-stretch:115%;letter-spacing:-.03em;line-height:1;color:var(--quiet);font-variant-numeric:tabular-nums}
+.layers{list-style:none;margin:1.25rem 0 1rem;padding:0}
+.layers li{display:grid;grid-template-columns:minmax(8rem,17rem) 1fr;gap:1.25rem;align-items:center;min-height:2rem}
+.layers .id{font-weight:400;line-height:1.3}
+.layer{display:block;height:${HEIGHT}px;overflow:visible}
+.counts .high,p .high,.high .label{color:var(--high)}.counts .medium,p .medium,.medium .label{color:var(--medium)}.counts .low,p .low,.low .label{color:var(--low)}.counts .review,p .review,.review .label{color:var(--review)}
+details{border-bottom:1.5px solid var(--line)}
+section>details:first-of-type{border-top:1.5px solid var(--line)}
+summary{cursor:pointer;padding:.8rem .25rem .8rem 1.9rem;list-style:none;position:relative;overflow-wrap:anywhere}
+summary::-webkit-details-marker{display:none}
+summary::before{content:"";position:absolute;left:.4rem;top:1.15rem;width:.55rem;height:.55rem;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(-45deg)}
+[open]>summary::before{transform:rotate(45deg)}
+summary:hover{background:var(--surface)}
+.label{font-weight:700;margin-right:.35rem}
+.why{display:block;color:var(--quiet)}
+.body{padding:.75rem .25rem 1.25rem 1.9rem}
+.body h3{font-size:.95rem;font-weight:700;margin:1.2rem 0 .35rem}
+pre{margin:0;padding:.9rem 1rem;border-radius:8px;background:var(--surface);font-size:13px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;max-height:26rem;overflow:auto}
+ul.plain{padding-left:1.1rem;margin:.25rem 0 1rem;max-width:66ch;overflow-wrap:anywhere}
+.end{padding-block:1.75rem 5rem}
+@media(max-width:40rem){.layers li{grid-template-columns:1fr;gap:.3rem;margin-bottom:.7rem}.body{padding-left:.25rem}}
+@media print{*{print-color-adjust:exact;-webkit-print-color-adjust:exact}details{break-inside:avoid}pre{max-height:none}}
 `;
 
-function trace(endpoint: EndpointResult): string {
-  const { width, calm, spikes } = tracePaths(tracePoints(endpoint.cases));
+const LOGO = `<svg viewBox="0 0 32 32" aria-hidden="true">${MARK.map(({ d, fill }) => `<path d="${d}" fill="var(--${fill})"/>`).join('')}</svg>`;
+
+function layer(endpoint: EndpointResult, i: number, longest: number): string {
+  const { width, solid, gaps, drops } = blocks(tracePoints(endpoint.cases));
   const found = endpoint.cases.filter((c) => c.findings.length).length;
-  return `<svg class="trace" viewBox="0 0 ${width} ${HEIGHT}" preserveAspectRatio="none" style="max-width:${width}px" role="img" aria-label="${e(`${count(endpoint.cases.length, 'case')}, ${found} with findings`)}"><path d="${calm}"/>${spikes.map(({ tone, path }) => `<path class="${tone}" d="${path}"/>`).join('')}</svg>`;
+  return `<svg class="layer" viewBox="0 0 ${width} ${HEIGHT}" preserveAspectRatio="none" style="width:${widthOf(endpoint.cases.length, longest)}" role="img" aria-label="${e(`${count(endpoint.cases.length, 'case')}, ${found} with findings`)}"><path d="${solid}" fill="var(--bed${(i % 3) + 1})"/><path d="${gaps}" fill="var(--line)"/>${drops.map(({ tone, d }) => `<path fill="var(--${tone})" d="${d}"/>`).join('')}</svg>`;
 }
 
 function caseHtml(testCase: CaseResult): string {
@@ -67,23 +76,27 @@ const list = (title: string, items: string[]): string => (items.length ? `<h2>${
 export function toHtml(result: ScanResult): string {
   const { summary, api } = result;
   const endpoints = tested(result);
+  const longest = Math.max(1, ...endpoints.map((each) => each.cases.length));
   const counts: [string, number, string][] = [['High', summary.high, 'high'], ['Medium', summary.medium, 'medium'], ['Low', summary.low, 'low'], ['Needs review', summary.needsReview, 'review'], ['Inconclusive', summary.inconclusive, ''], ['Cases run', summary.casesRun, '']];
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <title>${e(api.title)}: Faultline report</title><style>${STYLE}</style></head><body><main>
-<p class="quiet">Faultline report for ${e(api.title)}</p>
+<div class="cut deep"><div class="wide">
+<p class="name">${LOGO}Faultline</p>
 <h1>${e(verdict(result))}</h1>
-<p>Tested at ${e(result.baseUrl)} on ${e(when(result.startedAt))}, in ${duration(result.durationMs)}. Docs: ${e(api.source.location)}.</p>
+<p>${e(api.title)}, tested at ${e(result.baseUrl)} on ${e(when(result.startedAt))}, in ${duration(result.durationMs)}. Docs: ${e(api.source.location)}.</p>
 ${result.stoppedEarly ? `<p class="alert">${e(result.stoppedEarly)} These results are partial.</p>` : ''}
 ${result.credentialsRefused ? '<p class="alert">The supplied credentials were refused by every endpoint that needs them. Check that they are still valid.</p>' : ''}
 <dl class="counts">${counts.map(([label, n, tone]) => `<div><dt>${label}</dt><dd class="${n ? tone : ''}">${n.toLocaleString('en-US')}</dd></div>`).join('')}</dl>
+${endpoints.length ? `<h2>Cross-section of your API</h2><p class="quiet">Each layer is an endpoint and each block is one request. A block drops where the API failed, and further is worse. Hollow blocks need a person to check them.</p><ul class="layers">${endpoints.map((endpoint, i) => `<li><a class="id" href="#e${i}">${e(endpoint.endpoint.id)}</a>${layer(endpoint, i, longest)}</li>`).join('')}</ul>` : ''}
+</div></div>
+<div class="wide end">
 <p class="quiet">${NOTICE}</p>
-${endpoints.length ? `<ul class="record">${endpoints.map((endpoint, i) => `<li><a href="#e${i}">${e(endpoint.endpoint.id)}</a>${trace(endpoint)}</li>`).join('')}</ul><p class="quiet">Each line is one endpoint and each step along it is one request. The line jumps where something went wrong, and higher means more severe. Dashed jumps need a person to check them.</p>` : ''}
 ${endpoints
   .map((endpoint, i) => {
     const notes = unclear(endpoint);
-    return `<section id="e${i}"><h2>${e(endpoint.endpoint.id)}</h2>${endpoint.endpoint.summary ? `<p>${e(endpoint.endpoint.summary)}</p>` : ''}<p class="quiet">${e(endpointLine(endpoint))}</p>${endpoint.note ? `<p class="alert">${e(endpoint.note)}</p>` : ''}
+    return `<section id="e${i}"><h2 class="id">${e(endpoint.endpoint.id)}</h2>${endpoint.endpoint.summary ? `<p>${e(endpoint.endpoint.summary)}</p>` : ''}<p class="quiet">${e(endpointLine(endpoint))}</p>${endpoint.note ? `<p class="alert">${e(endpoint.note)}</p>` : ''}
 ${failing(endpoint).map(caseHtml).join('\n')}
 ${notes.length ? `<details><summary>Inconclusive cases</summary><div class="body"><ul class="plain">${notes.map(([note, n]) => `<li>${count(n, 'case')}: ${e(note)}</li>`).join('')}</ul></div></details>` : ''}</section>`;
   })
@@ -93,6 +106,6 @@ ${list('Test data', testDataLines(result).map(e))}
 ${list('Not tested', result.notTested.map(e))}
 ${list('Notes about the docs', api.warnings.map(e))}
 ${list('How to read this report', MEANINGS.map(([label, meaning]) => `<strong>${label}.</strong> ${meaning}`))}
-</main></body></html>
+</div></main></body></html>
 `;
 }

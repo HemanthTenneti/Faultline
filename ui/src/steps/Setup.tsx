@@ -35,6 +35,7 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
   const usable = useMemo(() => api.endpoints.filter((e) => !e.unsupported), [api]);
   const chosen = usable.filter((e) => isChosen(e, settings)).length;
   const methods = useMemo(() => methodsOf(api), [api]);
+  const sent = methods.filter((method) => !settings.leftMethods.has(method) && (!settings.readOnly || method === 'GET' || method === 'HEAD'));
   const setMethod = (method: Method, on: boolean) => {
     const left = new Set(settings.leftMethods);
     if (on) left.delete(method); else left.add(method);
@@ -70,6 +71,18 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
     }
   };
 
+  if (!usable.length) {
+    return (
+      <div className="wide setup">
+        <div className="intro">
+          <h1 tabIndex={-1}>Nothing to test in {api.title}</h1>
+          <p className="lead">{api.endpoints.length ? `Faultline cannot test any of the ${count(api.endpoints.length, 'endpoint')} in these docs.` : 'These docs describe no endpoints.'} Go back to Docs and read another file or address.</p>
+          {api.endpoints.length ? <ul>{api.endpoints.slice(0, 20).map((e) => <li key={e.id}><span className="id">{e.id}</span> {e.unsupported}</li>)}</ul> : null}
+        </div>
+      </div>
+    );
+  }
+
   /** A text field with its label, help and problem tied together. */
   const field = (key: 'baseUrl' | 'bearer' | 'apiKey' | 'apiKeyHeader' | 'user' | 'password' | 'rate' | 'timeout' | 'maxCases', label: string, help?: ReactNode, extra: object = {}) => (
     <div className="field">
@@ -87,7 +100,8 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
   );
 
   return (
-    <form ref={form} onSubmit={start} noValidate>
+    <form ref={form} onSubmit={start} noValidate className="wide setup">
+      <div className="intro">
       <h1 tabIndex={-1}>{api.title}</h1>
       <p className="lead">
         {count(api.endpoints.length, 'endpoint')} found. {api.source.kind === 'openapi' ? 'They come from a spec, so types and rules are reliable.' : 'They were read from a web page, so types and required fields are guesses. Check the list below.'}
@@ -99,7 +113,9 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
           <ul className="body">{api.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </details>
       ) : null}
+      </div>
 
+      <div className="settings">
       <section>
         <h2>Where to send requests</h2>
         {field('baseUrl', 'Address of the API', isSample ? 'The sample API is running here, on this computer.' : 'Use a test server. Faultline sends broken and hostile input, and creates records.', { type: 'url', inputMode: 'url', placeholder: 'http://localhost:3000' })}
@@ -122,9 +138,9 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
           <legend>Kinds of request to send</legend>
           <div className="choices">
             {methods.map((method) => (
-              <label key={method} className="check">
+              <label key={method} className="chip">
                 <input type="checkbox" checked={!settings.leftMethods.has(method)} onChange={(event) => setMethod(method, event.target.checked)} />
-                {method}
+                <span className="id">{method}</span> <span className="quiet count">{usable.filter((e) => methodOf(e) === method).length}</span>
               </label>
             ))}
           </div>
@@ -152,7 +168,7 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
           <legend className="quiet">{needLogin ? `${count(needLogin, 'endpoint')} need${needLogin === 1 ? 's' : ''} a login. Without one, only access is tested there.` : 'The docs do not say that a login is needed.'}</legend>
           <div className="choices">
             {LOGINS.map(([value, label]) => (
-              <label key={value} className="check">
+              <label key={value} className="chip">
                 <input type="radio" name="auth" value={value} checked={settings.auth === value} onChange={() => set('auth', value)} />
                 {label}
               </label>
@@ -179,10 +195,22 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
         </div>
       </details>
 
-      <p className="actions">
-        <button className="primary">Start scan</button>
-        <button type="button" onClick={() => void showPlan()} disabled={planning}>{planning ? 'Planning…' : 'Preview requests'}</button>
-      </p>
+      </div>
+
+      <aside className="summary deep" aria-labelledby="summary-title">
+        <h2 id="summary-title">This scan</h2>
+        <p className="big"><b className="count">{chosen.toLocaleString('en-US')}</b> of {count(usable.length, 'endpoint')}</p>
+        <ul>
+          <li>{sent.length ? `Sends ${sent.join(', ')}` : 'No kind of request is chosen'}</li>
+          <li>{settings.auth === 'none' ? 'Sends no login' : `Logs in with ${settings.auth === 'bearer' ? 'a token' : settings.auth === 'apiKey' ? 'an API key' : 'a user name and password'}`}</li>
+          <li>{settings.readOnly ? 'Changes nothing' : settings.cleanUp ? 'Creates records, then deletes them' : sent.includes('POST') || settings.createTestData ? 'Creates records and leaves them there' : 'Changes only records you name'}</li>
+          {settings.rate.trim() ? <li>At most {settings.rate} requests a second</li> : null}
+        </ul>
+        <p className="actions">
+          <button className="primary">Start scan</button>
+          <button type="button" onClick={() => void showPlan()} disabled={planning}>{planning ? 'Planning…' : 'Preview requests'}</button>
+        </p>
+      </aside>
 
       <dialog ref={dialog} aria-labelledby="preview-title" onClose={() => setPreview(undefined)}>
         {preview ? <Preview plan={preview} onClose={() => dialog.current?.close()} /> : null}

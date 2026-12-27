@@ -1,19 +1,17 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import type { TracePoint } from '../../../src/reporter/trace.ts';
 import type { DocsInput } from '../../../src/types.ts';
 import { ApiError, inspect, startSample } from '../api.ts';
 import { Problem } from '../Problem.tsx';
-import { Trace } from '../Trace.tsx';
+import { Strata } from '../Strata.tsx';
 import type { Inspected, Sample } from '../types.ts';
 
 const MAX_FILE = 40e6;
-const calm = (n: number): TracePoint[] => Array.from({ length: n }, () => ({ level: 0, tone: 'pass' }));
-const EXAMPLE: TracePoint[] = [...calm(22), { level: 3, tone: 'high' }, ...calm(9), { level: 2, tone: 'medium' }, { level: 2, tone: 'medium' }, ...calm(17), { level: 3, tone: 'review' }, ...calm(12), { level: 1, tone: 'low' }, ...calm(24)];
 
 export function DocsStep({ onRead }: { onRead: (docs: DocsInput, api: Inspected, sample?: Sample) => void }) {
   const [url, setUrl] = useState('');
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState<unknown>();
+  const [dragging, setDragging] = useState(false);
 
   const run = async (label: string, work: () => Promise<void>) => {
     setBusy(label);
@@ -48,54 +46,59 @@ export function DocsStep({ onRead }: { onRead: (docs: DocsInput, api: Inspected,
 
   // The whole window takes a dropped file. Without this the browser would open it and leave the page.
   useEffect(() => {
-    const over = (event: DragEvent) => event.preventDefault();
+    const over = (event: DragEvent) => {
+      event.preventDefault();
+      setDragging(true);
+    };
+    // Without a related target, the pointer has left the window.
+    const leave = (event: DragEvent) => {
+      if (!event.relatedTarget) setDragging(false);
+    };
     const drop = (event: DragEvent) => {
       event.preventDefault();
+      setDragging(false);
       const file = event.dataTransfer?.files[0];
       if (file) void readFile(file);
     };
     window.addEventListener('dragover', over);
+    window.addEventListener('dragleave', leave);
     window.addEventListener('drop', drop);
     return () => {
       window.removeEventListener('dragover', over);
+      window.removeEventListener('dragleave', leave);
       window.removeEventListener('drop', drop);
     };
   });
 
   return (
-    <>
-      <h1 tabIndex={-1}>Find out what breaks your API</h1>
-      <p className="lead">Faultline reads the docs of an API, sends every endpoint input it should refuse, and shows where the API crashes or lets it through.</p>
-      <Problem error={error} />
-      <form onSubmit={readUrl} className="stack" noValidate>
-        <label htmlFor="docs">Web address of the docs</label>
-        <div className="row">
-          <input id="docs" type="url" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://example.com/openapi.json" value={url} onChange={(event) => setUrl(event.target.value)} aria-describedby="docs-help" />
-          <button className="primary" disabled={Boolean(busy)}>Read docs</button>
+    <div className="home">
+      <div className="wide">
+        <h1 tabIndex={-1}>Find out what breaks your API</h1>
+        <p className="lead">Faultline reads the docs of an API, sends every endpoint input it should refuse, and shows where the API crashes or lets it through.</p>
+        <Problem error={error} />
+        <form onSubmit={readUrl} noValidate>
+          <label htmlFor="docs">Web address of the docs</label>
+          <div className="ask">
+            <input id="docs" type="url" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://example.com/openapi.json" value={url} onChange={(event) => setUrl(event.target.value)} aria-describedby="docs-help" />
+            <button className="primary" disabled={Boolean(busy)}>Read docs</button>
+          </div>
+          <p id="docs-help" className="quiet">An OpenAPI or Swagger file works best. An ordinary docs page works too, if it lists its endpoints.</p>
+        </form>
+        <div className="actions">
+          <label className="button">
+            Choose a file
+            <input type="file" className="hidden" accept=".json,.yaml,.yml,.html,.htm,.txt" disabled={Boolean(busy)} onChange={(event) => {
+              const file = event.target.files?.[0];
+              event.target.value = '';
+              if (file) void readFile(file);
+            }} />
+          </label>
+          <button type="button" onClick={() => void trySample()} disabled={Boolean(busy)}>Try the sample API</button>
+          <span className="quiet">You can also drop a file anywhere. The sample runs on this computer and has bugs planted in it.</span>
         </div>
-        <p id="docs-help" className="quiet">An OpenAPI or Swagger file works best. An ordinary docs page works too, if it lists its endpoints.</p>
-      </form>
-      <p>
-        <label className="button">
-          Choose a file
-          <input type="file" className="hidden" accept=".json,.yaml,.yml,.html,.htm,.txt" disabled={Boolean(busy)} onChange={(event) => {
-            const file = event.target.files?.[0];
-            event.target.value = '';
-            if (file) void readFile(file);
-          }} />
-        </label>{' '}
-        <span className="quiet">or drop one anywhere on this page.</span>
-      </p>
-      <p role="status" className="status">{busy}</p>
-
-      <section className="sheet">
-        <Trace points={EXAMPLE} label="Example of a scan: a flat line with a few jumps" />
-        <p>This is what a scan looks like. Each step along the line is one request, and the line jumps where the API gets it wrong. Higher is worse. A dashed jump is something for you to check.</p>
-        <p>
-          <button type="button" onClick={() => void trySample()} disabled={Boolean(busy)}>Try the sample API</button>{' '}
-          <span className="quiet">It runs on this computer and has bugs planted in it.</span>
-        </p>
-      </section>
-    </>
+        <p role="status" className="status">{dragging ? 'Drop the file to read it.' : busy}</p>
+      </div>
+      <Strata open={dragging} />
+    </div>
   );
 }

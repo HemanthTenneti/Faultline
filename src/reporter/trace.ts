@@ -17,25 +17,38 @@ export function tracePoints(cases: Pick<CaseResult, 'findings' | 'outcome'>[]): 
   });
 }
 
-export const STEP = 7;
-export const HEIGHT = 40;
-const MIDDLE = 27;
+/** The side of one request in the cross-section. */
+export const BLOCK = 12;
+/** How far a block drops for each level. At the highest level it leaves its layer. */
+export const DROP = 4;
+export const HEIGHT = BLOCK + 3 * DROP;
+const RIM = 3;
 
-/** SVG path data: a calm line that jumps at each finding, as a seismograph would draw it. */
-export function tracePaths(points: TracePoint[]): { width: number; calm: string; spikes: { tone: Tone; path: string }[] } {
-  const spikes = points.flatMap(({ level, tone }, i) => {
-    if (!level) return [];
-    const x = i * STEP;
-    return [{ tone, path: `M${x} ${MIDDLE}L${x + 2} ${MIDDLE - level * 8}L${x + 5} ${MIDDLE + level * 3}L${x + STEP} ${MIDDLE}` }];
-  });
-  let calm = '';
-  let drawing = false;
+/** SVG path data for one endpoint: a layer of rock with a block for each request, which drops where the API failed. */
+export function blocks(points: TracePoint[]): { width: number; solid: string; gaps: string; drops: { tone: Tone; d: string }[] } {
+  const box = (x: number, y: number, w: number, h: number) => `M${x} ${y}h${w}v${h}h-${w}z`;
+  let solid = '';
+  let gaps = '';
+  let start: number | undefined;
+  const drops: { tone: Tone; d: string }[] = [];
+  const endLayer = (i: number) => {
+    if (start !== undefined) solid += box(start * BLOCK, 0, (i - start) * BLOCK, BLOCK);
+    start = undefined;
+  };
   for (const [i, { level, tone }] of points.entries()) {
-    const x = i * STEP;
-    if (level) drawing = false;
-    // A gap in the line: this case told us nothing.
-    else if (tone === 'unclear') [calm, drawing] = [`${calm}M${x + 3} ${MIDDLE}h1`, false];
-    else [calm, drawing] = [`${calm}${drawing ? '' : `M${x} ${MIDDLE}`}H${x + STEP}`, true];
+    const x = i * BLOCK;
+    if (!level && tone !== 'unclear') {
+      start ??= i;
+      continue;
+    }
+    endLayer(i);
+    // This case told us nothing.
+    if (!level) gaps += box(x + RIM, BLOCK / 2 - 1, BLOCK - 2 * RIM, 2);
+    // Hollow blocks need a person to check them. The inner box turns the other way, which cuts it out.
+    else drops.push({ tone, d: box(x, level * DROP, BLOCK - 1, BLOCK) + (tone === 'review' ? `M${x + RIM} ${level * DROP + RIM}v${BLOCK - 2 * RIM}h${BLOCK - 1 - 2 * RIM}v-${BLOCK - 2 * RIM}z` : '') });
   }
-  return { width: Math.max(1, points.length) * STEP, calm, spikes };
+  endLayer(points.length);
+  return { width: Math.max(1, points.length) * BLOCK, solid, gaps, drops };
 }
+/** A layer is as long as its share of the longest one, but short ones are not blown up. */
+export const widthOf = (cases: number, longest: number): string => `min(${((100 * Math.max(1, cases)) / Math.max(1, longest)).toFixed(2)}%, ${Math.max(1, cases) * 14}px)`;

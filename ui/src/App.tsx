@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SlimResult } from '../../src/reporter/json.ts';
 import type { DocsInput, ScanOptions } from '../../src/types.ts';
+import { Mark } from './Mark.tsx';
 import { firstSettings, type Settings } from './settings.ts';
 import { DocsStep } from './steps/Docs.tsx';
 import { ProgressStep } from './steps/Progress.tsx';
@@ -50,17 +51,19 @@ export function App() {
   const canOpen = [true, Boolean(read), false, Boolean(result)];
   return (
     <>
-      <header className="top">
-        <p className="name">Faultline</p>
-        <nav aria-label="Steps">
-          <ol>
-            {STEPS.map((name, i) => (
-              <li key={name}>
-                {i === step ? <span aria-current="step">{name}</span> : canOpen[i] && step !== 2 ? <button type="button" onClick={() => setStep(i as Step)}>{name}</button> : <span>{name}</span>}
-              </li>
-            ))}
-          </ol>
-        </nav>
+      <header className={step > 1 ? 'deep' : undefined}>
+        <div className="top wide">
+          <p className="name"><Mark />Faultline</p>
+          <nav aria-label="Steps">
+            <ol>
+              {STEPS.map((name, i) => (
+                <li key={name}>
+                  {i === step ? <span aria-current="step">{name}</span> : canOpen[i] && step !== 2 ? <button type="button" onClick={() => setStep(i as Step)}>{name}</button> : <span>{name}</span>}
+                </li>
+              ))}
+            </ol>
+          </nav>
+        </div>
       </header>
       <main ref={page}>
         {step === 0 ? <DocsStep onRead={onRead} /> : null}

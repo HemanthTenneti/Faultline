@@ -2,7 +2,7 @@
 
 Faultline reads the docs of an API, sends every endpoint input it should refuse, and writes a report of what broke. Use it from the command line or in your browser.
 
-![Results of a scan in the browser, starting with ten high-severity failures](docs/images/results.png)
+![Results of a scan in the browser: ten high-severity failures, and a picture of the API as rock layers with a block dropped out for each failure](docs/images/results.png)
 
 It finds things like:
 
@@ -207,3 +207,5 @@ This runs the unit tests and an end-to-end test that scans the sample API and ch
 | `src/sample-api` | The shop API with planted bugs |
 
 The design is described in [docs/designs/faultline.md](docs/designs/faultline.md).
+
+The interface uses the fonts Archivo and JetBrains Mono, both under the SIL Open Font License.
