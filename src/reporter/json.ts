@@ -1,7 +1,13 @@
-import type { ScanResult } from '../types.ts';
+import type { Endpoint, EndpointResult, ScanResult } from '../types.ts';
 
-/** The result for other programs. Schemas are left out: they are long and are in the docs already. */
-export function toJson(result: ScanResult): string {
-  const endpoints = result.endpoints.map(({ endpoint: { id, method, path, summary, auth, certainty }, ...rest }) => ({ endpoint: { id, method, path, summary, auth, certainty }, ...rest }));
-  return `${JSON.stringify({ ...result, endpoints }, null, 2)}\n`;
-}
+export type SlimEndpoint = Pick<Endpoint, 'id' | 'method' | 'path' | 'summary' | 'auth' | 'certainty'>;
+export type SlimResult = Omit<ScanResult, 'endpoints'> & { endpoints: (Omit<EndpointResult, 'endpoint'> & { endpoint: SlimEndpoint })[] };
+
+/** Leaves the schemas out: they are long and are in the docs already. */
+export const slim = (result: ScanResult): SlimResult => ({
+  ...result,
+  endpoints: result.endpoints.map(({ endpoint: { id, method, path, summary, auth, certainty }, ...rest }) => ({ endpoint: { id, method, path, ...(summary ? { summary } : {}), auth, certainty }, ...rest })),
+});
+
+/** The result for other programs. */
+export const toJson = (result: ScanResult): string => `${JSON.stringify(slim(result), null, 2)}\n`;

@@ -32,7 +32,7 @@ a:focus-visible,summary:focus-visible{outline:3px solid var(--low);outline-offse
 .high,.high .label{color:var(--high)}.medium,.medium .label{color:var(--medium)}.low,.low .label{color:var(--low)}.review,.review .label{color:var(--review)}
 details{background:var(--sheet);border-left:4px solid var(--line);margin:.5rem 0;color:var(--ink)}
 details.high{border-color:var(--high)}details.medium{border-color:var(--medium)}details.low{border-color:var(--low)}details.review{border-color:var(--review)}
-details{color:var(--ink)}
+details:is(.high,.medium,.low,.review){color:var(--ink)}
 summary{cursor:pointer;padding:.7rem 1rem;overflow-wrap:anywhere}
 summary .label{font-weight:600;margin-right:.35rem}
 summary .why{display:block;color:var(--quiet)}
