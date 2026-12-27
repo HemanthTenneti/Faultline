@@ -317,8 +317,8 @@ Each phase ends with passing tests, a commit and a push. Node 22.19 or later; ES
 
 #### Phase 1: Project setup and shared types
 
-*   `package.json` (Create): name `faultline`, `bin.faultline` pointing to `dist/cli/index.js`, scripts `build`, `typecheck`, `test`, `test:unit`, `test:e2e`, `dev:ui`, and `prepare` running the build so a GitHub install works. Runtime dependencies: `@scalar/openapi-parser`, `@scalar/json-magic`, `ajv`, `ajv-formats`, `node-html-parser`, `commander`, `express`, `randexp`, `undici`, `yaml`. Development: `typescript`, `vitest`, `vite`, `@vitejs/plugin-react`, `react`, `react-dom`, type packages.
-*   `tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `.gitignore`, `LICENSE` (Create).
+*   `package.json` (Create): name `faultline`, `bin.faultline` pointing to `dist/cli/index.js`, `files: ["dist"]`, `engines.node: ">=22.19"`, scripts `build`, `typecheck`, `test`, `test:unit`, `test:e2e`, and `prepare` running the build so a GitHub install works. `build` runs `tsc`; Phase 7 adds `vite build`. Runtime dependencies: `@scalar/openapi-parser`, `@scalar/json-magic`, `ajv`, `ajv-formats`, `node-html-parser`, `commander`, `express`, `randexp`, `undici`, `yaml`. Development: `typescript`, `vitest`, `vite`, `@vitejs/plugin-react`, `react`, `react-dom`, type packages.
+*   `tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `.gitignore` (Create). No licence file until the author picks a licence.
 *   `src/types.ts` (Create). Main shapes:
 
 ```ts
@@ -331,14 +331,43 @@ interface ApiModel {
 interface Endpoint {
   id: string;                           // "POST /users"
   method: Method; path: string; summary?: string;
-  params: Param[];                      // in: path | query | header; required; schema; style
+  params: Param[];
   body?: { required: boolean; mediaType: string; schema: Schema; example?: unknown };
   unsupported?: string;                 // reason the endpoint is skipped
   auth: 'required' | 'optional' | 'none' | 'unknown';
-  schemes: SecurityScheme[];
+  security: SecurityScheme[][];         // alternatives; each may need several schemes
   responses: Record<string, { mediaTypes: Record<string, Schema | undefined> }>;
   certainty: 'spec' | 'guessed';
 }
+type Method = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS';
+type Schema = Record<string, unknown> | boolean;
+interface Param {
+  name: string; in: 'path' | 'query' | 'header'; required: boolean; schema: Schema; example?: unknown;
+  style: 'simple' | 'form' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject'; explode: boolean;
+}
+type SecurityScheme =
+  | { type: 'bearer' } | { type: 'basic' } | { type: 'apiKey'; in: 'header' | 'query' | 'cookie'; name: string }
+  | { type: 'other'; name: string };
+interface Field {
+  in: 'path' | 'query' | 'header' | 'body'; pointer: string; label: string;   // "/address/city", "address.city"
+  schema: Schema; required: boolean;
+}
+interface ScanOptions {
+  docs: string | { name: string; text: string }; baseUrl: string;
+  credentials: { bearer?: string; apiKey?: string; apiKeyHeader?: string; basic?: string };
+  rate: number; timeoutMs: number; maxCases: number; readOnly: boolean;
+  include: string[]; exclude: string[]; params: Record<string, string>; otherIds: Record<string, string>;
+}
+interface Plan {
+  api: ApiModel;
+  endpoints: { id: string; skipped?: string; omitted: number;
+               cases: { name: string; generator: string; request: SentRequest; curl: string; note?: string }[] }[];
+}
+interface Summary {
+  endpointsTested: number; endpointsSkipped: number; casesRun: number; inconclusive: number;
+  high: number; medium: number; low: number; needsReview: number;     // the first three count confirmed findings
+}
+type FindingKind = /* the names in the Kind column under Judging */ string;
 interface RequestPlan {
   method: Method; path: string;
   pathParams: Record<string, { value: string; fromPool?: boolean }>;
@@ -357,7 +386,7 @@ interface SentRequest { method: Method; url: string; headers: Record<string, str
 interface ReceivedResponse {
   status: number; headers: Record<string, string>; body: string; truncated: boolean; durationMs: number;
 }
-interface Exchange { request: SentRequest; response?: ReceivedResponse; error?: { kind: 'timeout' | 'network'; message: string } }
+interface Exchange { request: SentRequest; response?: ReceivedResponse; error?: { kind: 'timeout' | 'network' | 'not-sent'; message: string } }
 interface EndpointResult {
   endpoint: Endpoint; baseline: 'passed' | 'failed' | 'skipped'; note?: string;
   cases: CaseResult[]; omittedCases: number;
@@ -381,44 +410,71 @@ interface CaseResult {
 
 #### Phase 2: Loader
 
-*   `src/loader/source.ts` (Create): `readSource(input)` returns `{ text, location, isRemote, contentType }`. 20 MB limit and 15 second timeout.
-*   `src/loader/openapi.ts` (Create): `toModel(document, location)`. Bundle references with `@scalar/json-magic` (file plugin only for local input), validate for warnings, `upgrade`, rewrite each `#/` reference to `faultline:doc#/`, then build endpoints. The registry makes the request and response copies by replacing `doc` with `request` or `response` in the document and in any schema it is asked to check. Path-level parameters merge with operation parameters. Cookie parameters become warnings. JSON is preferred over form bodies; other media types set `unsupported`. `security: []` or an empty requirement object gives `none` or `optional`.
-*   `src/loader/discover.ts` (Create): `findSpec(html, pageUrl, fetchText)` returns the first candidate that parses as a spec, in the order of the table above. At most 25 candidates are fetched. Linked scripts named like `swagger-initializer.js` or `swagger-ui-init.js` are read too.
-*   `src/loader/html.ts` (Create): `extractFromHtml(html, pageUrl)`. Find the innermost elements whose text is `METHOD /path`, then curl commands. Convert `:id`, `<id>` and `<int:id>` to `{id}`. Assign each parameter table and JSON example to the nearest preceding endpoint. Table columns are matched by header words (name, type, required, in, description). A JSON example becomes a schema with types and no required fields.
+*   `src/loader/source.ts` (Create): `readSource(input)` returns `{ text, location, isRemote, contentType }`. All documentation fetching goes through one `guardedFetch`: 20 MB limit, 15 second timeout, at most 5 redirects followed by hand, and the public-to-private address check on each hop after resolving the name.
+*   `src/loader/openapi.ts` (Create): `toModel(document, location)`. Steps, in order:
+    1.  Turn an unquoted version number into a string (`2` becomes `"2.0"`). Drop parameters without `name` or `in`, with a warning; the converter would otherwise reject the whole spec.
+    2.  Bundle references with `@scalar/json-magic`, passing `origin: location` and loader plugins built on `readSource` and `guardedFetch`. The file plugin is only present for local input. For Swagger 2.0, external path items, parameters and responses are put inline and external schemas are moved to `definitions`, because the converter does not look inside bundled content.
+    3.  Validate a copy, and turn errors into warnings.
+    4.  `upgrade`. Swagger 2.0 form fields become `multipart/form-data` unless `consumes` says otherwise; if the source did not declare multipart and has no `file` field, treat the body as URL-encoded.
+    5.  Rewrite each `#/` reference to `faultline:doc#/`, then build endpoints. The registry makes the request and response copies by replacing `doc` with `request` or `response` in the document and in any schema it is asked to check. 
+
+    Path-level parameters merge with operation parameters. Examples are read from both `example` and `examples`. Cookie parameters, `matrix` and `label` styles and `content` parameters are left out with a warning, or make the endpoint `unsupported` if required. JSON is preferred over form bodies; other media types set `unsupported`. `security: []` gives `none`; an empty requirement object beside others gives `optional`.
+*   `src/loader/discover.ts` (Create): `findSpec(html, pageUrl, fetchText)` returns the first candidate that parses as a spec, in the order of steps 2 and 3 under Reading documentation without AI. At most 40 candidates are fetched. The usual addresses are `openapi.json`, `openapi.yaml`, `openapi.yml`, `swagger.json`, `swagger.yaml`, `v3/api-docs`, `v2/api-docs`, `api-docs`, `api-docs.json`, `docs-json`, `docs/openapi.json`, `api/openapi.json`, `api/swagger.json`, `api/docs-json`, `api/schema/`, `swagger/v1/swagger.json`, `swagger/doc.json` and `.well-known/openapi.json` at the host root, then the first five in the docs page's directory. Linked scripts named like `swagger-initializer.js` or `swagger-ui-init.js` are read too.
+*   `src/loader/html.ts` (Create): `extractFromHtml(html, pageUrl)`. Find the innermost elements whose text is `METHOD /path`, then curl commands. Convert `:id`, `<id>` and `<int:id>` to `{id}`. Assign each parameter table and JSON example to the nearest preceding endpoint. Table columns are matched by header words (name, type, required, in, description). A JSON example is a response if the nearest label or heading contains "response", "returns" or a status code. Otherwise the first one under POST, PUT or PATCH is the request body. It becomes a schema with types and no required fields.
 *   `src/loader/index.ts` (Create): `loadApi(input)` where input is a path, URL or `{ name, text }`. Errors are `LoaderError` with a plain message and a suggested next step.
-*   `test/unit/loader.test.ts`, `test/fixtures/*` (Create): one small API written in Swagger 2.0, OpenAPI 3.0, 3.1 and 3.2 must give the same endpoints; a multi-file spec; a circular schema; one HTML page per docs tool; two hand-written docs pages; a page that needs JavaScript; a remote spec that refers to a local file must not read it.
+*   `test/unit/loader.test.ts`, `test/fixtures/` (Create, one file per item here): one small API written in Swagger 2.0, OpenAPI 3.0, 3.1 and 3.2 must give the same endpoints; a multi-file spec in 2.0 and 3.0; a circular schema; an unquoted version number; a parameter without `in`; one HTML page per docs tool; two hand-written docs pages; a page that needs JavaScript; a remote spec that refers to a local file must not read it.
 
 #### Phase 3: Schema tools and case generator
 
-*   `src/schema/registry.ts` (Create): `SchemaRegistry` with `resolve(schema)`, `validate(schema, value, 'request' | 'response')` returning `{ valid, errors }` or `{ unknown: reason }`.
-*   `src/schema/sample.ts` (Create): `sample(schema, registry, { requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. Emails and unconstrained strings contain the marker `{{unique}}`; UUIDs are the marker `{{uuid}}`. `fill(plan, n)` replaces them with a value built from a random tag chosen once per scan and the counter `n`, always giving a valid email or UUID. The runner calls it with a new `n` for each request. Validation uses `fill(plan, 0)`; duplicate removal compares unfilled plans.
+*   `src/schema/registry.ts` (Create): `SchemaRegistry` with `resolve(schema)`, `validate(schema, value, 'request' | 'response')` returning `{ valid, errors }` or `{ unknown: reason }`. Ajv runs with `strict: false`, `logger: false` and `allErrors: true`. Patterns that are invalid with the regular expression `u` flag are compiled without it.
+*   `src/schema/sample.ts` (Create): `sample(schema, registry, { requiredOnly })`. Pattern values come from `randexp` with a seeded generator; each is checked and up to 20 seeds are tried. If no valid value can be built, the endpoint is skipped with the reason. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. Emails and unconstrained strings contain the marker `{{unique}}`; UUIDs are the marker `{{uuid}}`. `fill(plan, n)` replaces them with a value built from a random tag chosen once per scan and the counter `n`, always giving a valid email or UUID. The runner calls it with a new `n` for each request. Validation uses `fill(plan, 0)`; duplicate removal compares unfilled plans.
 *   `src/schema/fields.ts` (Create): `listFields(endpoint, registry)`, and immutable `setAt`/`removeAt` by JSON Pointer. Array items are represented by index 0.
-*   `src/generator/baseline.ts`, `context.ts`, `index.ts`, `generators/*.ts` (Create): as designed above. `generateCases(endpoint, baseline, options)` returns `{ cases, omitted }`.
-*   `test/unit/sample.test.ts`, `test/unit/generator.test.ts` (Create): each generator has a test of the exact cases for a small endpoint; every `reject` case fails validation; every case differs from the baseline in one place; the case limit is reported.
+*   `src/generator/baseline.ts`, `context.ts`, `index.ts`, and one file in `generators/` per row of the generator table, named after its id (Create): as designed above, with the values listed below. `generateCases(endpoint, baseline, options)` returns `{ cases, omitted }`.
+
+| Generator | Values |
+| :--- | :--- |
+| `unknown-fields` | `faultlineUnexpected: "unexpected"` |
+| `wrong-types` | For string: `12345`, `{}`. Number or integer: `"not-a-number"`, and `1.5` for integer. Boolean: `"not-a-boolean"`. Array: `{}`. Object: `[]` |
+| `boundaries` | Length and item limits: limit, limit - 1, limit + 1. Number limits: limit, limit ± 1 (± 0.01 for number). Numbers without limits: `0`, `-1`, `9007199254740993`, `1e308`. Strings without a limit: 10,000 characters |
+| `bad-formats` | email `not-an-email`; date `2024-02-30`; date-time `2024-13-01T25:00:00Z`; uuid `not-a-uuid`; uri `not a uri`; ipv4 `999.1.1.1`; enum `faultline-invalid-value`; pattern `!` and an empty string, whichever breaks it |
+| `malformed-body` | The baseline JSON without its last character; the same body as `text/plain`; no body; the body followed by spaces up to 2 MB |
+| `missing-resource` | Integer `2147483000`; UUID `00000000-0000-4000-8000-000000000000`; string `faultline-missing` |
+| `injection` | `' OR '1'='1`, `'`, `{"$ne": null}` sent as an object in JSON and as text elsewhere, `<script>alert(1)</script>` |
+
+*   `test/unit/sample.test.ts`, `test/unit/generator.test.ts` (Create): each generator has a test of the exact cases for a small endpoint; every `reject` case chosen by the validator fails validation; every case differs from the baseline in one place; the number left out by the limit is reported.
 
 #### Phase 4: Runner and judge
 
-*   `src/runner/rate-limiter.ts`, `http.ts`, `credentials.ts`, `resource-pool.ts` (Create). `send(plan)` returns an `Exchange` and never throws for HTTP or network errors. Credentials: explicit header name wins, then the scheme's documented location, then `Authorization` for bearer and basic and `X-API-Key` for keys. The expired-looking bearer token is a JWT whose `exp` is in 2001.
-*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. The engine, not the judge, decides `api-down`. Response lookup is exact status, then range such as `4XX`, then `default`.
+*   `src/runner/rate-limiter.ts`, `http.ts`, `credentials.ts`, `resource-pool.ts` (Create). `send(plan)` returns an `Exchange` and never throws for HTTP or network errors. A request the client itself refuses to send, for example because of a character that headers cannot carry, is `not-sent`: inconclusive, and not counted as a network failure. The base URL is used exactly as given and the endpoint path is appended; if the spec's server has a path such as `/v1` that the base URL lacks, a warning says so. Credentials: the first security alternative fully covered by what was supplied is used. Within it, an explicit header name wins, then the scheme's documented location, then `Authorization` for bearer and basic and `X-API-Key` for keys. The expired-looking bearer token is a JWT whose `exp` is in 2001.
+*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. The engine, not the judge, decides `api-down`, repeats crashes, and applies the effect of a failed baseline. Leak patterns cover stack traces from Node, Python, Java, .NET, PHP, Go and Ruby; errors from PostgreSQL, MySQL, SQLite, SQL Server, Oracle and MongoDB; and paths under `/home`, `/Users`, `/var/www`, `/usr/src/app`, `/app` and `C:\`. Response lookup is exact status, then range such as `4XX`, then `default`.
 *   `src/engine.ts` (Create): `inspect(input)`, `plan(options)`, `scan(options, onEvent, signal)`.
-*   `test/unit/judge.test.ts`, `test/unit/runner.test.ts` (Create): one test per row of the judging table; injection and guessed-schema findings are never confirmed, except crashes on guessed endpoints; limiter spacing with fake timers; secrets masked; redirects not followed.
+*   `test/unit/judge.test.ts`, `test/unit/runner.test.ts` (Create): one test per row of the judging table, with `api-down` tested through the engine; injection and guessed-schema findings are never confirmed, except crashes on guessed endpoints; limiter spacing with fake timers; secrets masked; redirects not followed.
 
 #### Phase 5: Reports and CLI
 
-*   `src/reporter/*.ts` (Create).
+*   `src/reporter/summary.ts`, `markdown.ts`, `html.ts`, `json.ts`, `index.ts` (Create). `buildReports(result)` returns the three texts.
 *   `src/cli/safety.ts` (Create): `looksLikeProduction(url)`.
-*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
+*   `src/cli/index.ts` (Create): commands `scan <docs>` and `routes <docs>`; Phase 7 adds `ui`. Commander's own usage errors are mapped to exit code 2, since it uses 1. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. Flags win over the environment. `--include` and `--exclude` can be repeated and are patterns with `*`, matched against `METHOD /path` or the path alone; exclude wins. `--param` and `--other-id` can be repeated. `--timeout` is in seconds. `--fail-on` takes `high`, `medium`, `low` or `never`. `--json` also prints the result to standard output, with messages on standard error.
 *   `test/unit/reporter.test.ts`, `test/unit/safety.test.ts` (Create): escaping of hostile text, summary counts, host classification.
 
 #### Phase 6: Sample API and end-to-end test
 
-*   `src/sample-api/app.ts`, `openapi.ts`, `start.ts` (Create): users, products, orders and search. Deliberate bugs: a crash with a stack trace when `email` is missing; `age` limits not enforced; an unknown user ID gives 500; `age` returned as a string; any user can read any order; user deletion works without a token; a quote in search gives a database error; one endpoint always fails. `POST /products` is written properly and must produce no medium or high finding.
-*   `test/e2e/scan.test.ts` (Create): run the built CLI against the sample API; check exit codes, each planted bug by endpoint and kind, the clean endpoint, the three files, `--dry-run` sending nothing, and refusal without `--base-url`, exit code 2 with a bad token, and no change to the records that existed before the scan.
+*   `src/sample-api/app.ts`, `openapi.ts`, `start.ts` (Create): users, products, orders and search. Deliberate bugs: a crash with a stack trace when `email` is missing; `age` limits not enforced; an unknown user ID gives 500; `age` returned as a string; any user can read any order; user deletion works without a token; a quote in search gives a database error; one endpoint returns 500 to every request. `POST /products` is written properly and must produce no medium or high finding.
+*   `test/e2e/scan.test.ts` (Create): run the built CLI against the sample API; check exit codes, each planted bug by endpoint and kind, the clean endpoint, the three files, `--dry-run` sending nothing, refusal without `--base-url`, exit code 2 with a bad token, and no change to the records that existed before the scan.
 
 #### Phase 7: Browser interface
 
-*   `src/server/index.ts` (Create): `POST /api/inspect`, `POST /api/plan`, `POST /api/scan` (streams newline-delimited JSON events; closing the request stops the scan), `POST /api/sample` and `GET /api/report/:format`. One scan at a time.
-*   `ui/index.html`, `ui/vite.config.ts`, `ui/src/*` (Create).
+*   `src/server/index.ts` (Create): Express, JSON bodies up to 45 MB. The token travels in `X-Faultline-Token`. Errors are `{ error, suggestion? }`. The docs input is a URL or `{ name, text }`, never a path on this machine.
+
+    | Route | Body | Response |
+    | :--- | :--- | :--- |
+    | `POST /api/inspect` | `{ docs }` | title, source, servers, warnings, and per endpoint: id, summary, auth, certainty, unsupported |
+    | `POST /api/plan` | `ScanOptions` | `Plan` without `api.document` |
+    | `POST /api/scan` | `ScanOptions` and `confirmedProduction` | `ScanEvent`s, one JSON object per line. Closing the request stops the scan. 409 if one is running |
+    | `POST /api/sample` | none | `{ docs, baseUrl, bearer, otherIds }` for the sample API, started on a free local port |
+    | `GET /api/report/:format` | none | The last result as `md`, `html` or `json`; 404 if none |
+
+*   `ui/index.html`, `ui/vite.config.ts`, `ui/src/main.tsx`, `App.tsx`, `api.ts`, `styles.css`, and `steps/Docs.tsx`, `steps/Setup.tsx`, `steps/Progress.tsx`, `steps/Results.tsx` (Create). Setup shows the endpoint list, base URL, credentials and read-only. Speed, timeout, case limit, `--param` and `--other-id` values sit under "Advanced".
 *   `test/unit/server.test.ts` (Create): requests without the token, with a foreign `Host` or with a foreign `Origin` are refused.
 
 #### Phase 8: Documentation and CI
@@ -431,7 +487,7 @@ interface CaseResult {
 *   **Compilation/Build**: `npm run typecheck`, `npm run build`
 *   **Unit Tests**: `npm run test:unit`
 *   **E2E/Integration**: `npm run test:e2e`
-*   **Manual**: complete a scan of the sample API in the browser interface at 375 px and 1280 px wide, by keyboard, and check the console for errors. Run `faultline routes` on public specs in each version.
+*   **Manual**: complete a scan of the sample API in the browser interface at 375 px and 1280 px wide, by keyboard, and check the console for errors. Run `faultline routes` on public Swagger 2.0 and OpenAPI 3.0 and 3.1 specs and a public docs page.
 
 --------------------------------------------------------------------------------
 
