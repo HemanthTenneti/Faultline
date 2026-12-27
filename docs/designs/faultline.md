@@ -152,24 +152,26 @@ interface CaseDraft {
 type Expectation = 'reject' | 'accept' | 'no-crash' | 'not-found' | 'unauthorized' | 'method-not-allowed';
 ```
 
-**One change per case.** Each case is the baseline with a single difference, so a failure has one cause.
+Removing or emptying a path parameter would address a different route, so those two generators leave path parameters alone.
 
-**The validator decides the expectation.** If a draft has no `expect`, Faultline checks the changed request against the documented schema. Invalid becomes `reject`: a 4xx is correct and a 2xx is a validation gap. Valid becomes `no-crash`: anything but a 5xx is correct. An empty string sent to a field with no `minLength` is therefore not reported as a gap, because the documentation allows it. This rule prevents false alarms and means a new generator only has to propose values.
+**One change per case.** Each case is the baseline with a single difference, so a failure has one cause. The baseline is a template: fields that are often unique (emails, UUIDs, unconstrained strings) hold a placeholder that is filled with a fresh value when the request is sent. Without this, every create request after the first could be refused as a duplicate, and a missing check would look like a correct refusal. A 409 on a `reject` case is inconclusive.
+
+**The validator decides the expectation.** If a draft has no `expect`, Faultline checks the changed request against the documentation: the schema, whether a body is required, and its media type. Invalid becomes `reject`: a 4xx is correct and a 2xx is a validation gap. Valid becomes `no-crash`: anything but a 5xx is correct. An empty string sent to a field with no `minLength` is therefore not reported as a gap, because the documentation allows it. This rule prevents false alarms and means a new generator only has to propose values.
 
 Text parameters (path, query, header) are always strings on the wire. They are converted to the documented type before checking, so `"5"` is a valid integer and `"abc"` is not.
 
 | Generator | Proposes | Expectation |
 | :--- | :--- | :--- |
-| `missing-required` | Each required field removed | validator |
+| `missing-required` | Each required field removed, except path parameters | validator |
 | `unknown-fields` | One extra field in each body object | validator |
 | `null-values` | `null` in each body field | validator |
 | `wrong-types` | A value of another type | validator |
-| `empty-values` | `""`, `[]`, `{}` | validator |
+| `empty-values` | `""`, `[]`, `{}`, except in path parameters | validator |
 | `boundaries` | On, just below and just above each documented limit; zero, negative and huge numbers | validator; `accept` for values on the limit |
 | `bad-formats` | Invalid email, date, UUID, URI; values outside an enum; pattern breaks | validator |
-| `malformed-body` | Broken JSON, wrong Content-Type, a body padded to 2 MB, no body | `reject` |
+| `malformed-body` | Broken JSON; an undocumented Content-Type; no body; a body padded to 2 MB | `reject`; validator for no body; `no-crash` for the padded body |
 | `missing-resource` | IDs of the right type that do not exist | `not-found` |
-| `auth` | No credentials, an expired-looking or invalid credential, other users' IDs | `unauthorized` |
+| `auth` | No credentials; an expired-looking or invalid credential; other users' IDs if given | `unauthorized`, or `not-found` for other users' IDs |
 | `injection` | SQL, NoSQL and script probes in string fields | `no-crash`, always "needs review" |
 | `wrong-method` | Methods the path does not document | `method-not-allowed` |
 
@@ -179,12 +181,14 @@ Generators sit in an ordered array in `generator/index.ts`. Adding one means wri
 
 Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`, without following redirects so credentials never leave the target host. The order is chosen so that real IDs exist before they are needed: list and create endpoints first, then read, update, and delete.
 
-*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. `--param name=value` overrides it. An ID that was deleted is replaced by the next one.
+*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. It remembers which ones this scan created. `--param name=value` overrides it. An ID that was deleted is replaced by the next one.
+*   **Other people's records are left alone.** A POST, PUT, PATCH or DELETE with a path parameter only uses an ID that this scan created or that was given with `--param`. If there is none, the endpoint is skipped and the report says why. `--allow-existing` lifts this for throwaway databases. Requests without a path parameter, such as creating a user, are sent as documented, so a scan does add records.
 *   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials.
 *   **Throttling.** On 429, Faultline waits as told (at most 30 seconds) and retries twice, then marks the case inconclusive.
-*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. An undocumented DELETE is only probed with an ID that does not exist. `--include` and `--exclude` select endpoints.
+*   **Lost API.** After three network failures in a row, Faultline resends the last request that worked. If that fails, the API is down: the scan stops, the case before the first failure is reported as the likely cause with a high-severity `api-down` finding, and partial reports are written. If it works, the rest of that endpoint is skipped as inconclusive.
+*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. Undocumented methods are only probed with an ID that does not exist. `--include` and `--exclude` select endpoints.
 
-Another user's IDs come from `--other-id name=value`; a success there is a high-severity possible IDOR. Without that flag, Faultline tries neighbouring integer IDs, and a success is a medium one. Both are "needs review", because public resources look the same.
+Another user's IDs come from `--other-id name=value`. A success there is reported as a possible IDOR, marked "needs review" because the record may be public. Without the flag the check does not run, and the report lists it as not tested. Guessing neighbouring IDs was dropped: a success would say nothing about who owns the record.
 
 ### Judging
 
@@ -192,17 +196,22 @@ Another user's IDs come from `--other-id name=value`; a success there is a high-
 | :--- | :--- | :--- | :--- |
 | 5xx, except 501 for a wrong method | `server-error` | high | confirmed |
 | 2xx without valid credentials where the docs require them | `auth-bypass` | high | confirmed |
-| Connection dropped or timed out while others succeed | `no-response` | medium | confirmed |
+| The API stopped answering during the scan | `api-down` | high | confirmed |
+| One request dropped or timed out while the API still answers | `no-response` | medium | confirmed |
 | 2xx for invalid input | `validation-gap` | medium | confirmed |
 | Body does not match the documented schema or media type | `contract-mismatch` | medium | confirmed |
 | Stack trace, database error or server file path in the body | `leak` | medium | confirmed |
 | Baseline refused | `baseline-failed` | medium | confirmed |
 | Valid boundary value refused with 400 or 422 | `over-strict` | low | confirmed |
-| Undocumented status; 404 instead of 405; oversized body accepted | `undocumented-status`, `wrong-status`, `no-size-limit` | low | confirmed |
+| Undocumented status; 404 instead of 405 | `undocumented-status`, `wrong-status` | low | confirmed |
+| 2 MB body accepted | `no-size-limit` | low | needs review |
 | Crash, database error or unescaped script after an injection probe | `injection` | high or medium | needs review |
-| Another user's resource returned | `possible-idor` | high or medium | needs review |
+| Another user's resource returned | `possible-idor` | high | needs review |
+| 2xx for an ID that does not exist: GET | `wrong-status` | medium | confirmed |
+| 2xx for an ID that does not exist: other methods, which may be written to repeat safely | `wrong-status` | low | needs review |
+| 2xx from a method the docs do not list | `undocumented-method` | medium | needs review |
 
-A finding is "confirmed" or "needs review". Only confirmed findings affect the exit code: 0 for none at or above `--fail-on` (default `high`), 1 for at least one, 2 for bad usage or an unreachable API. A schema that cannot be compiled produces a warning, never a finding.
+A finding is "confirmed" or "needs review". Only confirmed findings affect the exit code: 0 for none at or above `--fail-on` (default `high`), 1 for at least one, 2 for bad usage, an unreachable API, or a scan in which no baseline succeeded. The last rule stops an expired token from turning CI green. A schema that cannot be compiled produces a warning, never a finding.
 
 ### Reports
 
@@ -238,7 +247,13 @@ All three formats come from one `ScanResult`. Each starts with a summary: endpoi
 *   **Cons**: Every generator must re-implement schema rules such as `anyOf` and nullable unions. Each mistake becomes a false report.
 *   **Reason for Rejection**: The validator already knows the answer.
 
-### Alternative E: `@apidevtools/swagger-parser`
+### Alternative E: Build on an existing API fuzzer (Schemathesis or CATS)
+
+*   **Pros**: Mature negative testing from OpenAPI documents.
+*   **Cons**: They run on Python and Java, start from a spec rather than a docs page, and write for developers. Faultline would still need its own loader, judge wording, reports and interface, and users would install a second runtime.
+*   **Reason for Rejection**: The parts that could be reused are smaller than the parts that could not. The brief also asks for a TypeScript generator that contributors can extend.
+
+### Alternative F: `@apidevtools/swagger-parser`
 
 *   **Pros**: Long-established.
 *   **Cons**: Version 13.1.0 accepts OpenAPI 3.0 and 3.1 only up to 3.1.2, has no 3.2 support and does not convert between versions.
@@ -252,7 +267,7 @@ All three formats come from one `ScanResult`. Each starts with a summary: endpoi
 *   **Local server.** A web page the user visits must not be able to drive the UI server. It binds to `127.0.0.1`, rejects unexpected `Host` and `Origin` headers, and requires a random token that is passed in the URL fragment.
 *   **Untrusted content.** Spec text and API responses are escaped in both HTML outputs. The HTML report contains no scripts.
 *   **Production guard.** A URL is treated as production unless its host is local, private, or carries a marker such as `dev`, `test`, `staging`, `qa` or `sandbox`. The CLI prints a prominent warning and waits five seconds unless `--yes` is given. The UI requires a ticked confirmation.
-*   **Limits.** Response bodies are read up to 1 MB and each request times out after 10 seconds.
+*   **Limits.** Response bodies are read up to 1 MB and each request times out after 10 seconds. A cut-off body is checked for leaks but not against its schema. Results keep at most 4 KB of each body, taken around the evidence.
 *   **Known limits.** A scan at 5 requests per second takes about 20 seconds per 100 cases. Checks that depend on business rules are out of reach. HTML extraction will miss unusual layouts.
 
 ### Future Improvements
@@ -270,7 +285,7 @@ Each phase ends with passing tests, a commit and a push. Node 22.19 or later; ES
 
 #### Phase 1: Project setup and shared types
 
-*   `package.json` (Create): name `faultline`, `bin.faultline` pointing to `dist/cli/index.js`, scripts `build`, `typecheck`, `test`, `test:unit`, `test:e2e`, `dev:ui`, and `prepare` running the build so a GitHub install works. Runtime dependencies: `@scalar/openapi-parser`, `@scalar/json-magic`, `ajv`, `ajv-formats`, `cheerio`, `commander`, `express`, `randexp`, `undici`, `yaml`. Development: `typescript`, `vitest`, `vite`, `@vitejs/plugin-react`, `react`, `react-dom`, type packages.
+*   `package.json` (Create): name `faultline`, `bin.faultline` pointing to `dist/cli/index.js`, scripts `build`, `typecheck`, `test`, `test:unit`, `test:e2e`, `dev:ui`, and `prepare` running the build so a GitHub install works. Runtime dependencies: `@scalar/openapi-parser`, `@scalar/json-magic`, `ajv`, `ajv-formats`, `node-html-parser`, `commander`, `express`, `randexp`, `undici`, `yaml`. Development: `typescript`, `vitest`, `vite`, `@vitejs/plugin-react`, `react`, `react-dom`, type packages.
 *   `tsconfig.json`, `tsconfig.build.json`, `vitest.config.ts`, `.gitignore`, `LICENSE` (Create).
 *   `src/types.ts` (Create). Main shapes:
 
@@ -322,7 +337,7 @@ interface CaseResult {
 #### Phase 3: Schema tools and case generator
 
 *   `src/schema/registry.ts` (Create): `SchemaRegistry` with `resolve(schema)`, `validate(schema, value, 'request' | 'response')` returning `{ valid, errors }` or `{ unknown: reason }`.
-*   `src/schema/sample.ts` (Create): `sample(schema, registry, { runTag, requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. The run tag is added to emails and unconstrained strings so that repeated runs do not collide on unique fields.
+*   `src/schema/sample.ts` (Create): `sample(schema, registry, { requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. Emails, UUIDs and unconstrained strings contain the placeholder `{{unique}}`, which `send` replaces with a run tag plus a counter. Checks and duplicate removal work on the template.
 *   `src/schema/fields.ts` (Create): `listFields(endpoint, registry)`, and immutable `setAt`/`removeAt` by JSON Pointer. Array items are represented by index 0.
 *   `src/generator/baseline.ts`, `context.ts`, `index.ts`, `generators/*.ts` (Create): as designed above. `generateCases(endpoint, baseline, options)` returns `{ cases, omitted }`.
 *   `test/unit/sample.test.ts`, `test/unit/generator.test.ts` (Create): each generator has a test of the exact cases for a small endpoint; every `reject` case fails validation; every case differs from the baseline in one place; the case limit is reported.
@@ -330,7 +345,7 @@ interface CaseResult {
 #### Phase 4: Runner and judge
 
 *   `src/runner/rate-limiter.ts`, `http.ts`, `credentials.ts`, `resource-pool.ts` (Create). `send(plan)` returns an `Exchange` and never throws for HTTP or network errors. Credentials: explicit header name wins, then the scheme's documented location, then `Authorization` for bearer and basic and `X-API-Key` for keys. The expired-looking bearer token is a JWT whose `exp` is in 2001.
-*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. Response lookup is exact status, then range such as `4XX`, then `default`. For auth cases a 404 is inconclusive.
+*   `src/judge/index.ts`, `leaks.ts`, `explain.ts` (Create): `judge(testCase, exchange, endpoint, registry)` is a pure function returning findings and outcome. The engine, not the judge, decides `api-down`. Response lookup is exact status, then range such as `4XX`, then `default`. For auth cases a 404 is inconclusive.
 *   `src/engine.ts` (Create): `inspect(input)`, `plan(options)`, `scan(options, onEvent, signal)`.
 *   `test/unit/judge.test.ts`, `test/unit/runner.test.ts` (Create): one test per row of the judging table; injection and guessed-schema findings are never confirmed, except crashes on guessed endpoints; limiter spacing with fake timers; secrets masked; redirects not followed.
 
@@ -338,13 +353,13 @@ interface CaseResult {
 
 *   `src/reporter/*.ts` (Create).
 *   `src/cli/safety.ts` (Create): `looksLikeProduction(url)`.
-*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
+*   `src/cli/index.ts` (Create): commands `scan <docs>`, `routes <docs>`, `ui`. Scan flags: `--base-url`, `--bearer`, `--api-key`, `--api-key-header`, `--basic`, `--rate`, `--dry-run`, `--read-only`, `--allow-existing`, `--include`, `--exclude`, `--param`, `--other-id`, `--max-cases`, `--timeout`, `--out`, `--json`, `--fail-on`, `--yes`. Environment: `FAULTLINE_BEARER`, `FAULTLINE_API_KEY`, `FAULTLINE_API_KEY_HEADER`, `FAULTLINE_BASIC`. `--json` prints the result to standard output and messages to standard error.
 *   `test/unit/reporter.test.ts`, `test/unit/safety.test.ts` (Create): escaping of hostile text, summary counts, host classification.
 
 #### Phase 6: Sample API and end-to-end test
 
 *   `src/sample-api/app.ts`, `openapi.ts`, `start.ts` (Create): users, products, orders and search. Deliberate bugs: a crash with a stack trace when `email` is missing; `age` limits not enforced; an unknown user ID gives 500; `age` returned as a string; any user can read any order; user deletion works without a token; a quote in search gives a database error; one endpoint always fails. `POST /products` is written properly and must produce no medium or high finding.
-*   `test/e2e/scan.test.ts` (Create): run the built CLI against the sample API; check exit codes, each planted bug by endpoint and kind, the clean endpoint, the three files, `--dry-run` sending nothing, and refusal without `--base-url`.
+*   `test/e2e/scan.test.ts` (Create): run the built CLI against the sample API; check exit codes, each planted bug by endpoint and kind, the clean endpoint, the three files, `--dry-run` sending nothing, and refusal without `--base-url`, exit code 2 with a bad token, and no change to the records that existed before the scan.
 
 #### Phase 7: Browser interface
 
