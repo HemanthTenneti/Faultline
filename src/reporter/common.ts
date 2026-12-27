@@ -1,0 +1,72 @@
+import type { CaseResult, EndpointResult, Finding, ScanResult } from '../types.ts';
+import { LEVEL } from './trace.ts';
+
+export const NOTICE = 'This report holds real responses from the API. Passwords, tokens and cookies are hidden where they could be recognised, but check it before you share it.';
+
+const count = (n: number, one: string, many = `${one}s`): string => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
+export { count };
+
+export const labelOf = (finding: Finding): string => (finding.status === 'needs-review' ? `Needs review (${finding.severity})` : finding.severity.charAt(0).toUpperCase() + finding.severity.slice(1));
+
+/** Confirmed and severe first. */
+const weight = (finding: Finding): number => LEVEL[finding.severity] + (finding.status === 'confirmed' ? 4 : 0);
+export const byWeight = (a: Finding, b: Finding): number => weight(b) - weight(a);
+const worst = (findings: Finding[]): number => Math.max(0, ...findings.map(weight));
+
+/** The cases with findings, worst first. */
+export const failing = (endpoint: EndpointResult): CaseResult[] => endpoint.cases.filter((c) => c.findings.length).sort((a, b) => worst(b.findings) - worst(a.findings));
+
+/** Tested endpoints, worst first. */
+export const tested = (result: ScanResult): EndpointResult[] =>
+  result.endpoints.filter((e) => e.baseline !== 'skipped').map((e) => ({ e, weight: worst(e.cases.flatMap((c) => c.findings)) })).sort((a, b) => b.weight - a.weight).map(({ e }) => e);
+
+export const skipped = (result: ScanResult): EndpointResult[] => result.endpoints.filter((e) => e.baseline === 'skipped');
+
+/** The result in one sentence. */
+export function verdict({ summary, endpoints }: ScanResult): string {
+  const severity = (['high', 'medium', 'low'] as const).find((s) => summary[s]);
+  if (severity) {
+    const affected = endpoints.filter((e) => e.cases.some((c) => c.findings.some((f) => f.status === 'confirmed' && f.severity === severity))).length;
+    return `${count(summary[severity], `${severity}-severity failure`)} in ${affected} of ${count(summary.endpointsTested, 'endpoint')}`;
+  }
+  if (!endpoints.some((e) => e.baseline === 'passed')) return 'No endpoint accepted a valid request, so nothing could be tested properly';
+  return summary.needsReview ? `No failures found, but ${count(summary.needsReview, 'result needs', 'results need')} a person to look` : 'No failures found';
+}
+
+export function duration(ms: number): string {
+  const seconds = Math.round(ms / 1000);
+  return seconds < 60 ? `${seconds} s` : `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+}
+
+export const when = (iso: string): string => new Date(iso).toLocaleString('en-GB', { dateStyle: 'long', timeStyle: 'short', timeZone: 'UTC' }) + ' UTC';
+
+/** Why cases were inconclusive, most common first. */
+export function unclear(endpoint: EndpointResult): [note: string, count: number][] {
+  const notes = new Map<string, number>();
+  for (const c of endpoint.cases) if (c.outcome === 'inconclusive') notes.set(c.note ?? 'No clear answer.', (notes.get(c.note ?? 'No clear answer.') ?? 0) + 1);
+  return [...notes].sort((a, b) => b[1] - a[1]);
+}
+
+export function endpointLine(endpoint: EndpointResult): string {
+  const passed = endpoint.cases.filter((c) => c.outcome === 'pass').length;
+  const parts = [`${count(endpoint.cases.length, 'case')}`, `${passed} passed`, `${endpoint.cases.filter((c) => c.outcome === 'fail').length} with findings`];
+  const inconclusive = endpoint.cases.filter((c) => c.outcome === 'inconclusive').length;
+  if (inconclusive) parts.push(`${inconclusive} inconclusive`);
+  if (endpoint.omittedCases) parts.push(`${endpoint.omittedCases} left out by the case limit or for their size`);
+  return `${parts.join(', ')}.`;
+}
+
+export const requestText = ({ request }: CaseResult): string => [`${request.method} ${request.url}`, ...Object.entries(request.headers).map(([name, value]) => `${name}: ${value}`), ...(request.body === undefined ? [] : ['', request.body])].join('\n');
+
+export function responseText({ response, error }: CaseResult): string {
+  if (!response) return `No response: ${error ?? 'unknown reason'}`;
+  return [`${response.status} after ${response.durationMs} ms`, ...Object.entries(response.headers).map(([name, value]) => `${name}: ${value}`), '', response.body || '(empty body)', ...(response.truncated ? ['… (shortened)'] : [])].join('\n');
+}
+
+export const MEANINGS: [label: string, meaning: string][] = [
+  ['High', 'The API crashed, or let someone in without a login.'],
+  ['Medium', 'The API accepted input its docs forbid, answered in a form the docs do not describe, or showed internal details.'],
+  ['Low', 'A small difference between the API and its docs.'],
+  ['Needs review', 'Faultline saw something suspicious but cannot be sure. A person should check it.'],
+  ['Inconclusive', 'The answer says nothing either way, for example because the API refused the request for another reason.'],
+];

@@ -4,7 +4,7 @@
   "description": "Point it at your API docs. Faultline finds every endpoint, sends every kind of bad input, and reports what broke and why.",
   "type": "module",
   "bin": {
-    "faultline": "dist/cli/index.js"
+    "faultline": "dist/cli/bin.js"
   },
   "files": [
     "dist"

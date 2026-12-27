@@ -1,0 +1,112 @@
+import { mkdtempSync, readdirSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { main } from '../../src/cli/index.ts';
+
+let dir: string;
+let server: Server | undefined;
+let calls: string[];
+let auth: (string | undefined)[];
+/** What the API answers when "n" is not an integer. */
+let status: number;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'faultline-'));
+  [calls, auth, status] = [[], [], 400];
+  writeFileSync(join(dir, 'api.json'), JSON.stringify({ openapi: '3.1.0', info: { title: 'Tiny', version: '1' }, paths: { '/a': { get: { summary: 'Read a', parameters: [{ name: 'n', in: 'query', schema: { type: 'integer' } }], responses: {} } } } }));
+});
+afterEach(() => server?.close());
+async function serve(): Promise<string> {
+  server = createServer((req, res) => void (calls.push(req.url!), auth.push(req.headers.authorization), res.writeHead(/^\/a(\?n=-?\d+)?$/.test(req.url!) ? 200 : status, { connection: 'close' }).end()));
+  await new Promise<void>((done) => server!.listen(0, '127.0.0.1', done));
+  return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+}
+async function cli(args: string[], env: Record<string, string> = {}, interactive = false) {
+  let out = '';
+  let err = '';
+  const code = await main(args, { out: (t) => void (out += t), err: (t) => void (err += t), env, interactive, cwd: dir, sleep: async () => {} });
+  return { code, out, err };
+}
+const spec = () => join(dir, 'api.json');
+
+describe('scan', () => {
+  test('writes three reports and exits 0 when nothing is wrong', async () => {
+    const { code, out } = await cli(['scan', spec(), '--base-url', await serve(), '--rate', '1000']);
+    expect([code, readdirSync(join(dir, 'faultline-report')).sort()]).toEqual([0, ['report.html', 'report.json', 'report.md']]);
+    expect(out).toContain('No failures found');
+    expect(out).toContain('report.html');
+  });
+
+  test('exits 1 on a confirmed high-severity failure, unless told not to', async () => {
+    status = 500;
+    const url = await serve();
+    const { code, out } = await cli(['scan', spec(), '--base-url', url, '--rate', '1000', '--out', 'r']);
+    expect(code).toBe(1);
+    expect(out).toContain('GET /a');
+    expect((await cli(['scan', spec(), '--base-url', url, '--rate', '1000', '--fail-on', 'never'])).code).toBe(0);
+  });
+
+  test('refuses to run without --base-url', async () => {
+    const { code, err } = await cli(['scan', spec()]);
+    expect(code).toBe(2);
+    expect(err).toContain('--base-url');
+  });
+
+  test('--dry-run lists requests and sends none, but still wants a base URL', async () => {
+    const { code, out } = await cli(['scan', spec(), '--base-url', await serve(), '--dry-run']);
+    expect([code, calls]).toEqual([0, []]);
+    expect(out).toMatch(/GET +http:\/\/127\.0\.0\.1:\d+\/a\?n=not-a-number/);
+    expect((await cli(['scan', spec(), '--dry-run'])).code).toBe(2);
+  });
+
+  test('an address that looks like production is refused without a terminal, unless --yes is given', async () => {
+    const refused = await cli(['scan', spec(), '--base-url', 'https://api.example.invalid']);
+    expect(refused.code).toBe(2);
+    expect(refused.err).toContain('PRODUCTION');
+    expect(refused.err).toContain('--yes');
+    const allowed = await cli(['scan', spec(), '--base-url', 'https://api.example.invalid', '--yes']);
+    expect(allowed.err).toContain('PRODUCTION');
+    expect(allowed.err + allowed.out).toContain('Could not reach');
+  });
+
+  test('--json prints only the result on standard output', async () => {
+    const { out } = await cli(['scan', spec(), '--base-url', await serve(), '--rate', '1000', '--json']);
+    expect(JSON.parse(out)).toMatchObject({ schemaVersion: 1, api: { title: 'Tiny' } });
+  });
+
+  test('credentials come from flags or the environment, and flags win', async () => {
+    const url = await serve();
+    await cli(['scan', spec(), '--base-url', url, '--rate', '1000', '--max-cases', '1'], { FAULTLINE_BEARER: 'from-env' });
+    await cli(['scan', spec(), '--base-url', url, '--rate', '1000', '--max-cases', '1', '--bearer', 'from-flag'], { FAULTLINE_BEARER: 'from-env' });
+    expect([...new Set(auth)]).toEqual(['Bearer from-env', 'Bearer from-flag']);
+  });
+
+  test.each([
+    [['--rate', '0']], [['--rate', 'fast']], [['--max-cases', '1.5']], [['--param', 'oops']], [['--fail-on', 'sometimes']], [['--basic', 'nocolon']], [['--nope']],
+  ])('bad option %j exits 2 with a message', async (extra) => {
+    const { code, err } = await cli(['scan', spec(), '--base-url', 'http://localhost:1', ...extra]);
+    expect([code, err.length > 10]).toEqual([2, true]);
+  });
+
+  test('unreadable docs exit 2 with a next step', async () => {
+    const { code, err } = await cli(['scan', join(dir, 'missing.yaml'), '--base-url', 'http://localhost:1']);
+    expect([code, err.length > 20]).toEqual([2, true]);
+    expect(err).not.toMatch(/\n\s+at /);
+  });
+});
+
+test('routes lists what was read and how', async () => {
+  const { code, out } = await cli(['routes', spec()]);
+  expect(code).toBe(0);
+  expect(out).toContain('GET /a');
+  expect(out).toContain('Read a');
+  expect(out).toContain('1 endpoint');
+});
+
+test('help exits 0, no command exits 2', async () => {
+  expect((await cli(['--help'])).code).toBe(0);
+  expect((await cli(['scan', '--help'])).out).toContain('--base-url');
+  expect((await cli([])).code).toBe(2);
+});
