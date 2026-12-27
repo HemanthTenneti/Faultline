@@ -1,0 +1,9 @@
+[
+  { "type": "get", "url": "/papers/:id", "title": "Read a paper", "version": "2.0.0", "name": "ReadPaper", "group": "Papers",
+    "header": { "fields": { "Header": [{ "group": "Header", "type": "String", "optional": false, "field": "Authorization", "description": "<p>The token.</p>" }] } },
+    "parameter": { "fields": { "Parameter": [{ "group": "Parameter", "type": "Number", "optional": false, "field": "id" }, { "group": "Parameter", "type": "String", "allowedValues": ["\"full\"", "\"short\""], "optional": true, "field": "view", "defaultValue": "short" }] } } },
+  { "type": "get", "url": "/papers/:id", "title": "Read a paper, before", "version": "1.0.0", "name": "ReadPaper", "group": "Papers", "parameter": { "fields": { "Parameter": [{ "type": "Number", "optional": false, "field": "old" }] } } },
+  { "type": "post", "url": "/papers", "title": "Add a paper", "version": "2.0.0", "name": "AddPaper", "group": "Papers",
+    "body": [{ "group": "Body", "type": "String", "size": "2..40", "optional": false, "field": "name" }, { "group": "Body", "type": "Number", "size": "1-500", "optional": true, "field": "weight" }, { "group": "Body", "type": "Object", "optional": true, "field": "size" }, { "group": "Body", "type": "Number", "optional": false, "field": "size.width" }],
+    "parameter": { "examples": [{ "title": "Request-Example:", "content": "{ \"name\": \"Laid\", \"size\": { \"width\": 210 } }", "type": "json" }] } }
+]

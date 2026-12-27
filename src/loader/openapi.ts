@@ -78,7 +78,21 @@ async function bundleReferences(document: Json, source: SourceText, fetcher: Doc
   return (await bundle(document, { origin: source.location, treeShake: false, plugins })) as Json;
 }
 
-function dropBrokenParameters(document: Json, warnings: string[]): void {
+function dropBrokenParts(document: Json, warnings: string[]): void {
+  for (const [path, item] of Object.entries(document.paths)) {
+    for (const [name, holder] of [['', item], ...operationsOf(item)] as [string, unknown][]) {
+      if (!isObject(holder)) continue;
+      const where = `${name.toUpperCase()} ${path}`.trim();
+      if (holder.parameters !== undefined && !Array.isArray(holder.parameters)) {
+        warnings.push(`${where}: ignored the parameters, because they are not a list.`);
+        delete holder.parameters;
+      }
+      if (name && holder.responses !== undefined && !isObject(holder.responses)) {
+        warnings.push(`${where}: ignored the responses, because they are not described by status.`);
+        delete holder.responses;
+      }
+    }
+  }
   walk(document.paths, (node) => {
     if (!Array.isArray(node.parameters)) return;
     node.parameters = node.parameters.filter((param: unknown) => {
@@ -216,7 +230,7 @@ export async function toModel(original: Json, source: SourceText, foundBy: strin
   const warnings: string[] = [];
   const specVersion = String(original.openapi ?? original.swagger);
   let document = structuredClone(original);
-  dropBrokenParameters(document, warnings);
+  dropBrokenParts(document, warnings);
   document = await bundleReferences(document, source, fetcher, warnings);
   if (document.swagger) prepareSwagger2(document);
 

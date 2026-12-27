@@ -85,6 +85,12 @@ describe('spec versions', () => {
     expect(api.warnings.join()).toContain('q');
   });
 
+  test.each(['swagger: "2.0"', 'openapi: 3.0.3'])('%s: parameters and responses of the wrong kind are left out, with a warning', async (version) => {
+    const api = await loadApi({ name: 'x', text: `${version}\ninfo: { title: x, version: "1" }\npaths:\n  /a:\n    parameters: oops\n    get:\n      parameters: { name: id }\n      responses: oops\n    post:\n      responses: { 200: { description: ok } }\n` });
+    expect(api.endpoints.map((e) => [e.id, e.params])).toEqual([['GET /a', []], ['POST /a', []]]);
+    expect(api.warnings.join('\n')).toMatch(/GET \/a.*parameters/);
+  });
+
   test('treats Swagger 2.0 form fields as a URL-encoded form', async () => {
     const api = await loadApi({ name: 's.json', text: JSON.stringify({ swagger: '2.0', info: { title: 'T', version: '1' }, paths: { '/a': { post: { parameters: [{ name: 'q', in: 'formData', type: 'string', required: true }], responses: { 200: { description: 'ok' } } } } } }) });
     expect(endpoint(api, 'POST /a')).toMatchObject({ body: { mediaType: 'application/x-www-form-urlencoded' } });

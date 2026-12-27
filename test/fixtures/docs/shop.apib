@@ -1,0 +1,64 @@
+FORMAT: 1A
+HOST: https://api.paper.example/v1
+
+# Paper shop
+Sells paper.
+
+# Group Papers
+
+## Papers [/papers{?page,colour}]
+
+### List papers [GET]
++ Parameters
+    + page: 1 (number, optional) - Page to show
+    + colour (required, string, `white`) ... Colour of the paper
+        + Members
+            + `white`
+            + `cream`
+
++ Response 200 (application/json)
+
+        [{"id": 1, "name": "Laid"}]
+
+### Add a paper [POST]
++ Request (application/json)
+    + Headers
+
+            Authorization: Bearer PLANTED-SECRET
+
+    + Attributes
+        + name: Laid (string, required) - Name of the paper
+        + size (object)
+            + width: 210 (number, required)
+        + tags: cream, heavy (array[string])
+
+    + Body
+
+            {
+                "name": "Laid",
+                "size": { "width": 210 }
+            }
+
++ Response 201 (application/json)
+
+        {"id": 1}
+
+## Paper [/papers/{id}]
++ Parameters
+    + id: 42 (number) - The ID
+        + Default: 42
+
+### Change a paper [PATCH]
++ Request (application/json)
+    + Attributes (Paper)
+
++ Response 204
+
+### Delete a paper [DELETE /papers/{id}/{?force}]
++ Response 204
+
+# Data Structures
+
+## Paper (object)
++ name: Laid (string, required)
++ weight: 90 (number)

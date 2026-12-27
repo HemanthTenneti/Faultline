@@ -52,7 +52,7 @@ function schemaFromWords(words: string): Schema {
 }
 
 /** The type of a field whose description does not name one. */
-const UNKNOWN = '?';
+export const UNKNOWN = '?';
 
 export interface Row {
   name: string;
@@ -62,6 +62,7 @@ export interface Row {
   nullable?: boolean;
   /** Limits and allowed values, as JSON Schema keywords. */
   rules?: Record<string, unknown>;
+  example?: unknown;
 }
 
 const elements = (node: HTMLElement): HTMLElement[] => node.childNodes.filter((child): child is HTMLElement => child.nodeType === NodeType.ELEMENT_NODE);
@@ -212,6 +213,13 @@ export class Collector {
   /** Endpoints known only from commands. */
   readonly #onlyCommands = new Set<string>();
 
+  /** Makes what follows belong to this endpoint. */
+  select(endpoint: Endpoint): void {
+    this.#current = endpoint;
+    this.#between = false;
+    this.#label = '';
+  }
+
   get isFieldList(): boolean {
     return FIELD_LIST.test(this.#label);
   }
@@ -340,12 +348,12 @@ export class Collector {
       const schema = schemaOf(row);
       if (location === 'path' && !inPath) continue;
       if (location === 'header' && /^authorization$/i.test(row.name) && row.required && endpoint.auth === 'unknown') Object.assign(endpoint, { auth: 'required', security: [[{ type: 'bearer' }]] });
-      if (location === 'header' && /^(authorization|content-type|accept)$/i.test(row.name)) continue;
+      if (location === 'header' && /^(authorization|content-type|accept|cookie)$/i.test(row.name)) continue;
       if (location !== 'body') {
-        this.#param(endpoint, { name: row.name, in: location, required: row.required || location === 'path', schema, style: location === 'query' ? 'form' : 'simple', explode: location === 'query' });
+        this.#param(endpoint, { name: row.name, in: location, required: row.required || location === 'path', schema, style: location === 'query' ? 'form' : 'simple', explode: location === 'query', ...(row.example === undefined ? {} : { example: row.example }) });
         continue;
       }
-      endpoint.body ??= { required: false, mediaType: 'application/json', schema: { type: 'object', required: [], properties: {} } };
+      endpoint.body ??= { required: false, mediaType: row.in === 'form' ? FORM : 'application/json', schema: { type: 'object', required: [], properties: {} } };
       addField(endpoint.body.schema as Json, row.name.split('.'), schema as Json, row.required);
       if (row.required) endpoint.body.required = true;
     }
@@ -470,6 +478,20 @@ function visit(element: HTMLElement, out: Collector, mentions: string[]): void {
   }
 }
 
+/** The API that a reader of written documentation has collected. */
+export function toWrittenApi(out: Collector, title: string, location: string, foundBy: string): ApiModel {
+  const endpoints = [...out.endpoints.values()];
+  return {
+    title,
+    version: '',
+    source: { kind: 'html', location, foundBy },
+    servers: [...out.servers],
+    endpoints,
+    warnings: endpoints.length ? ['No spec was found, so the endpoints were read from the text. Check the list before scanning: types and required fields may be wrong.'] : [],
+    document: {},
+  };
+}
+
 /** Finds endpoints in a hand-written documentation page. Everything it returns is marked as guessed. */
 export function extractFromHtml(html: string, pageUrl: string): ApiModel {
   const root = parse(html, { blockTextElements: { script: true, style: true } });
@@ -490,14 +512,5 @@ export function extractFromHtml(html: string, pageUrl: string): ApiModel {
   const main = root.querySelector('main');
   const inMain = main && read(main);
   const out = inMain?.endpoints.size ? inMain : read(root);
-  const endpoints = [...out.endpoints.values()];
-  return {
-    title: clean(root.querySelector('title')?.text ?? root.querySelector('h1')?.text ?? 'Untitled API'),
-    version: '',
-    source: { kind: 'html', location: pageUrl, foundBy: 'reading the page text' },
-    servers: [...out.servers],
-    endpoints,
-    warnings: endpoints.length ? ['No spec was found, so the endpoints were read from the page text. Check the list before scanning: types and required fields may be wrong.'] : [],
-    document: {},
-  };
+  return toWrittenApi(out, clean(root.querySelector('title')?.text ?? root.querySelector('h1')?.text ?? 'Untitled API'), pageUrl, 'reading the page text');
 }

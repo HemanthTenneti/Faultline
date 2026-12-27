@@ -2,10 +2,13 @@ import type { ApiModel, DocsInput } from '../types.ts';
 import { findSpec } from './discover.ts';
 import { extractFromHtml } from './html.ts';
 import { readBrunoJson, readHar, readInsomnia, readPostman } from './collections.ts';
+import { readApiDoc, specInComments } from './code-comments.ts';
 import { extractFromMarkdown } from './markdown.ts';
 import { parseSpec, parseText, toModel } from './openapi.ts';
 import { modelFromRequests, type Examples } from './requests.ts';
 import { DocsFetcher, isUrl, LoaderError, readLocalFile, SAVE_PAGE, type SourceText } from './source.ts';
+import { readBlueprint } from './blueprint.ts';
+import { readSphinx } from './sphinx.ts';
 import { readBru, readCurlFile, readHttpFile, readHurl } from './text-requests.ts';
 
 export { LoaderError } from './source.ts';
@@ -15,6 +18,9 @@ export async function loadApi(input: DocsInput): Promise<ApiModel> {
   const fetcher = new DocsFetcher();
   try {
     return await load(input, fetcher);
+  } catch (error) {
+    if (error instanceof LoaderError) throw error;
+    throw new LoaderError(`The docs have a mistake that Faultline could not read past: ${(error as Error).message}`, 'Check them with a validator for their format.');
   } finally {
     await fetcher.close();
   }
@@ -24,6 +30,11 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
   const source = await read(input, fetcher);
   const document = parseSpec(source.text);
   if (document) return toModel(document, source, 'given directly', fetcher);
+
+  const inComments = specInComments(source.text);
+  if (inComments) return toModel(inComments, source, 'the @openapi comments in the code', fetcher);
+  const written = readBlueprint(source.text, source.location) ?? readSphinx(source.text, source.location) ?? readApiDoc(source.text, source.location);
+  if (written?.endpoints.length) return written;
 
   const examples = readExamples(source.text);
   if (examples && 'spec' in examples) {
@@ -40,8 +51,8 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
   const isPage = /<(!doctype|html|body|div|h1|p|script|title)\b/i.test(source.text);
   const isMarkdown = /\.(?:md|mdx|markdown)$/i.test(source.location.replace(/[?#].*$/, ''));
   if (isMarkdown || !/^\s*</.test(source.text)) {
-    const written = extractFromMarkdown(source.text, source.location);
-    if (written.endpoints.length) return written;
+    const markdown = extractFromMarkdown(source.text, source.location);
+    if (markdown.endpoints.length) return markdown;
     if (isMarkdown) throw new LoaderError('No endpoints were found in this Markdown file.', 'Faultline looks for lines such as GET /users/{id}, curl commands and tables of parameters.');
   }
   if (!isPage) throw unknownFormat(source.text);
