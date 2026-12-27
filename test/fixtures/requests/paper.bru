@@ -1,0 +1,40 @@
+meta {
+  name: Add a paper
+  type: http
+  seq: 1
+}
+
+post {
+  url: {{baseUrl}}/papers/:shop?draft=true
+  body: json
+  auth: bearer
+}
+
+params:query {
+  draft: true
+  ~old: 1
+}
+
+params:path {
+  shop: 7
+}
+
+headers {
+  X-Shop: main
+  ~X-Old: 1
+}
+
+auth:bearer {
+  token: PLANTED-SECRET-1
+}
+
+body:json {
+  {
+    "name": "Laid",
+    "weight": 90
+  }
+}
+
+tests {
+  test("ok", function() { expect(res.status).to.equal(201); });
+}

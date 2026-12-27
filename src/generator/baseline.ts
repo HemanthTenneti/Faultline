@@ -17,7 +17,7 @@ export function buildBaseline(endpoint: Endpoint, registry: SchemaRegistry, opti
   const plan: RequestPlan = { method: endpoint.method, path: endpoint.path, pathParams: {}, query: [], headers: {}, credentials: 'valid' };
   for (const param of endpoint.params) {
     // Optional filters would hide records whose IDs are needed later.
-    if (!param.required) continue;
+    if (!param.required && !(options.documented && param.example !== undefined)) continue;
     const built = sample(param.schema, registry, { name: param.name, documented: true, ...(param.example === undefined ? {} : { example: param.example }) });
     if ('reason' in built) return { reason: `No valid value could be built for "${param.name}": ${built.reason}.` };
     const entries = toEntries(param, built.value);

@@ -138,9 +138,13 @@ Faultline tries these in order and uses the first that works:
 
 1. **A spec.** OpenAPI 3.x or Swagger 2.0, in JSON or YAML, from a file or a URL.
 2. **A docs page that has a spec behind it.** It looks at the page's tags, links and scripts, then at the addresses that common frameworks use. This covers Swagger UI, Redoc, Scalar, RapiDoc and Stoplight Elements.
-3. **The page itself.** It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies.
+3. **Example requests.** They show how the API is called, so Faultline learns the endpoints and types from them:
+   - Postman collections (v2.0 and v2.1), Insomnia exports (v4 and v5) and Bruno collections or single `.bru` files
+   - `.http` and `.rest` files from VS Code, JetBrains and Visual Studio, Hurl files, and scripts with `curl` commands
+   - browser recordings: in the network panel of your browser, choose "Save all as HAR"
+4. **The page itself.** It looks for endpoints such as `GET /users/{id}`, parameter tables and field lists, `curl` commands and example bodies.
 
-A page says less than a spec, so results from step 3 are marked as guesses. Run `faultline routes` first to see whether it understood the page.
+Pages and example requests say less than a spec, so results from steps 3 and 4 are marked as guesses. Tokens, passwords and cookies in these files are never copied: Faultline only notes which kind of login they use. Other values, such as names, are used as test input. Run `faultline routes` first to see whether it understood the page.
 
 Faultline does not run JavaScript. If a docs page is empty without it, or only lets browsers in, open the page in your browser, save it as "Webpage, Complete", and give Faultline the saved file.
 
@@ -160,7 +164,7 @@ Findings that Faultline cannot be sure about are marked **needs review**. Inject
 
 - endpoints that need a file upload or another body that is neither JSON nor a form
 - OAuth sign-in flows (pass a token instead)
-- Postman collections (export them as OpenAPI)
+- GraphQL, gRPC and SOAP services
 - load, or anything that needs several calls in a certain order
 
 ## Add a failure case

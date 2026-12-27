@@ -1,0 +1,18 @@
+{
+  "info": { "_postman_id": "00000000-0000-4000-8000-000000000001", "name": "Paper shop", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+  "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "PLANTED-SECRET-1", "type": "string" }] },
+  "variable": [{ "key": "baseUrl", "value": "https://api.paper.example/v1" }, { "key": "paperId", "value": "42" }, { "key": "token", "value": "PLANTED-SECRET-2" }],
+  "item": [
+    { "name": "Papers", "item": [
+      { "name": "List papers", "request": { "method": "GET", "header": [{ "key": "X-Shop", "value": "main" }, { "key": "X-Old", "value": "1", "disabled": true }], "url": { "raw": "{{baseUrl}}/papers?page=1&colour=white&debug=1", "host": ["{{baseUrl}}"], "path": ["papers"], "query": [{ "key": "page", "value": "1" }, { "key": "colour", "value": "white" }, { "key": "debug", "value": "1", "disabled": true }] } } },
+      { "name": "Read a paper", "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/papers/{{paperId}}", "host": ["{{baseUrl}}"], "path": ["papers", "{{paperId}}"] } } },
+      { "name": "Read the sheets", "request": { "method": "GET", "url": { "raw": "{{baseUrl}}/papers/:paper/sheets/:sheet", "host": ["{{baseUrl}}"], "path": ["papers", ":paper", "sheets", ":sheet"], "variable": [{ "key": "paper", "value": "42" }, { "key": "sheet", "value": "a4" }] } } },
+      { "name": "Add a paper", "request": { "method": "POST", "header": [{ "key": "Content-Type", "value": "application/json" }], "body": { "mode": "raw", "raw": "{\n  \"name\": \"Laid\",\n  \"weight\": 90.5,\n  \"sheets\": {{sheets}},\n  \"owner\": \"{{$randomEmail}}\",\n  \"tags\": [\"cream\"],\n  \"supplier\": { \"id\": 3 }\n}" }, "url": "{{baseUrl}}/papers" } },
+      { "name": "Upload a picture", "request": { "method": "POST", "body": { "mode": "formdata", "formdata": [{ "key": "file", "type": "file", "src": "/tmp/a.png" }] }, "url": "{{baseUrl}}/papers/42/picture" } }
+    ] },
+    { "name": "Sign in", "request": { "auth": { "type": "noauth" }, "method": "POST", "body": { "mode": "urlencoded", "urlencoded": [{ "key": "user", "value": "ada" }, { "key": "password", "value": "PLANTED-SECRET-3" }] }, "url": "{{baseUrl}}/login" } },
+    { "name": "Report", "request": { "auth": { "type": "apikey", "apikey": [{ "key": "key", "value": "X-Report-Key" }, { "key": "value", "value": "PLANTED-SECRET-4" }, { "key": "in", "value": "header" }] }, "method": "GET", "url": "{{baseUrl}}/report?api_key=PLANTED-SECRET-5" } },
+    { "name": "Search with GraphQL", "request": { "method": "POST", "body": { "mode": "graphql", "graphql": { "query": "{ papers { id } }" } }, "url": "{{baseUrl}}/graphql" } },
+    { "name": "Weather", "request": "https://weather.example/today" }
+  ]
+}

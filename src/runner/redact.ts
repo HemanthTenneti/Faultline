@@ -37,6 +37,7 @@ export function redactText(text: string, secrets: string[]): string {
   return result;
 }
 
+export const isSecretName = (name: string): boolean => SECRET_NAME.test(name);
 export const isSecretHeader = (name: string): boolean => SECRET_HEADER.test(name) || SECRET_NAME.test(name);
 
 /** Hides credentials, cookies and fields named like a password or token. */

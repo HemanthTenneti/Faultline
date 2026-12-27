@@ -1,0 +1,10 @@
+{
+  "_type": "export", "__export_format": 4, "__export_source": "insomnia.desktop.app:v9.0.0",
+  "resources": [
+    { "_id": "wrk_1", "_type": "workspace", "parentId": null, "name": "Paper shop" },
+    { "_id": "env_1", "_type": "environment", "parentId": "wrk_1", "name": "Base", "data": { "base_url": "http://localhost:4000", "ids": { "paper": 42 }, "token": "PLANTED-SECRET-1" } },
+    { "_id": "fld_1", "_type": "request_group", "parentId": "wrk_1", "name": "Papers", "authentication": { "type": "bearer", "token": "PLANTED-SECRET-2" } },
+    { "_id": "req_1", "_type": "request", "parentId": "fld_1", "name": "Read a paper", "method": "GET", "url": "{{ _.base_url }}/papers/{{ _.ids.paper }}", "parameters": [{ "name": "full", "value": "true" }, { "name": "old", "value": "1", "disabled": true }], "headers": [], "authentication": {}, "body": {} },
+    { "_id": "req_2", "_type": "request", "parentId": "wrk_1", "name": "Sign in", "method": "POST", "url": "{{ _.base_url }}/login", "headers": [{ "name": "Content-Type", "value": "application/json" }], "authentication": { "type": "none" }, "body": { "mimeType": "application/json", "text": "{\"user\":\"ada\",\"password\":\"PLANTED-SECRET-3\"}" } }
+  ]
+}

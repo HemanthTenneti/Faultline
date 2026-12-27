@@ -116,3 +116,24 @@ test('exits 0 for the endpoint without bugs', async () => {
   const { code } = await run(['scan', docs, '--base-url', api.baseUrl, '--bearer', api.bearer, '--include', 'POST /products', '--rate', '2000', '--fail-on', 'medium', '--out', 'clean']);
   expect(code).toBe(0);
 });
+
+test('example requests are enough to find crashes, without a spec', async () => {
+  writeFileSync(join(dir, 'shop.http'), `@host = ${api.baseUrl}
+
+### Add a user
+POST {{host}}/users
+Content-Type: application/json
+Authorization: Bearer {{token}}
+
+{ "name": "Ada", "email": "ada@example.com", "age": 36 }
+
+### Read a user
+GET {{host}}/users/1
+Authorization: Bearer {{token}}
+`);
+  const { code } = await run(['scan', 'shop.http', '--base-url', api.baseUrl, '--bearer', api.bearer, '--rate', '2000', '--out', 'examples']);
+  const { endpoints } = JSON.parse(readFileSync(join(dir, 'examples/report.json'), 'utf8')) as ScanResult;
+  const crashes = endpoints.flatMap((e) => e.cases.filter((c) => c.findings.some((f) => f.kind === 'server-error')).map((c) => `${e.endpoint.id}, ${c.name}`));
+  expect(crashes).toEqual(expect.arrayContaining(['POST /users, email: null', 'GET /users/{id}, id: an ID that does not exist']));
+  expect(code).toBe(1);
+}, 60_000);

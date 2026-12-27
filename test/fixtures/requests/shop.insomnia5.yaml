@@ -1,0 +1,32 @@
+type: collection.insomnia.rest/5.0
+schema_version: "5.1"
+name: Paper shop
+collection:
+  - name: Papers
+    children:
+      - url: "{{ _['base_url'] }}/papers/{{ _['paper'] }}"
+        name: Read a paper
+        method: GET
+        parameters:
+          - name: full
+            value: "true"
+          - name: old
+            value: "1"
+            disabled: true
+        authentication:
+          type: bearer
+          token: PLANTED-SECRET-1
+          disabled: false
+  - url: "{{ _.base_url }}/login"
+    name: Sign in
+    method: POST
+    body:
+      mimeType: application/json
+      text: '{"user":"ada","password":"PLANTED-SECRET-2"}'
+    authentication:
+      type: none
+environments:
+  name: Base Environment
+  data:
+    base_url: http://localhost:4000
+    paper: 42

@@ -27,6 +27,11 @@ export interface Io {
 }
 
 const PRODUCTION_WAIT_MS = 5000;
+const CERTAINTY = {
+  openapi: 'These come from a machine-readable spec, so they are reliable.',
+  html: 'These were read from written documentation, so types and required fields are guesses.',
+  requests: 'These come from example requests, so types and required fields are guesses.',
+};
 const FILES = { html: 'report.html', markdown: 'report.md', json: 'report.json' } as const;
 
 const number = (check: (n: number) => boolean, wanted: string) => (text: string) => {
@@ -192,7 +197,7 @@ export async function main(args: string[], io: Io): Promise<number> {
   program
     .command('scan')
     .description('test an API and write a report')
-    .argument('<docs>', 'OpenAPI or Swagger file, its URL, or the URL of a docs page')
+    .argument('<docs>', 'API docs: a file or a URL (OpenAPI, Postman, HAR, a web page and more)')
     .option('-b, --base-url <url>', 'address of the API to test (required)')
     .option('--bearer <token>', 'bearer token (or FAULTLINE_BEARER)')
     .option('--api-key <key>', 'API key (or FAULTLINE_API_KEY)')
@@ -262,7 +267,7 @@ export async function main(args: string[], io: Io): Promise<number> {
   program
     .command('routes')
     .description('show which endpoints the docs describe, without testing them')
-    .argument('<docs>', 'OpenAPI or Swagger file, its URL, or the URL of a docs page')
+    .argument('<docs>', 'API docs: a file or a URL (OpenAPI, Postman, HAR, a web page and more)')
     .option('--json', 'print JSON')
     .action(async (docs: string, flags: { json?: true }) => {
       const { document: _document, ...api } = await inspect(fromCwd(docs, io.cwd));
@@ -271,7 +276,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       const lines = [
         `${api.title} ${api.version}`.trim(),
         `${count(api.endpoints.length, 'endpoint')} from ${api.source.location}, found via ${api.source.foundBy}${api.source.specVersion ? ` (${api.source.specVersion})` : ''}.`,
-        api.source.kind === 'html' ? 'These were read from a web page, so types and required fields are guesses.' : 'These come from a machine-readable spec, so they are reliable.',
+        CERTAINTY[api.source.kind],
         '',
         ...api.endpoints.map((e) => `  ${e.id.padEnd(width)}  ${e.unsupported ? `[skipped: ${e.unsupported}]` : (e.summary ?? '')}`.trimEnd()),
         ...(api.warnings.length ? ['', 'Notes:', ...api.warnings.map((w) => `  ${w}`)] : []),

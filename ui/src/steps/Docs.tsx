@@ -82,12 +82,12 @@ export function DocsStep({ onRead }: { onRead: (docs: DocsInput, api: Inspected,
             <input id="docs" type="url" inputMode="url" autoComplete="url" spellCheck={false} placeholder="https://example.com/openapi.json" value={url} onChange={(event) => setUrl(event.target.value)} aria-describedby="docs-help" />
             <button className="primary" disabled={Boolean(busy)}>Read docs</button>
           </div>
-          <p id="docs-help" className="quiet">An OpenAPI or Swagger file works best. An ordinary docs page works too, if it lists its endpoints.</p>
+          <p id="docs-help" className="quiet">An OpenAPI or Swagger file works best. Postman, Insomnia and Bruno collections, browser recordings (HAR), .http files and ordinary docs pages work too.</p>
         </form>
         <div className="actions">
           <label className="button">
             Choose a file
-            <input type="file" className="hidden" accept=".json,.yaml,.yml,.html,.htm,.txt" disabled={Boolean(busy)} onChange={(event) => {
+            <input type="file" className="hidden" disabled={Boolean(busy)} onChange={(event) => {
               const file = event.target.files?.[0];
               event.target.value = '';
               if (file) void readFile(file);

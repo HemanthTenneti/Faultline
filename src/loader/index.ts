@@ -1,8 +1,11 @@
 import type { ApiModel, DocsInput } from '../types.ts';
 import { findSpec } from './discover.ts';
 import { extractFromHtml } from './html.ts';
-import { parseSpec, toModel } from './openapi.ts';
+import { readBrunoJson, readHar, readInsomnia, readPostman } from './collections.ts';
+import { parseSpec, parseText, toModel } from './openapi.ts';
+import { modelFromRequests, type Examples } from './requests.ts';
 import { DocsFetcher, isUrl, LoaderError, readLocalFile, SAVE_PAGE, type SourceText } from './source.ts';
+import { readBru, readCurlFile, readHttpFile, readHurl } from './text-requests.ts';
 
 export { LoaderError } from './source.ts';
 
@@ -21,12 +24,19 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
   const document = parseSpec(source.text);
   if (document) return toModel(document, source, 'given directly', fetcher);
 
-  if (!/<(!doctype|html|body|div|h1|p|script|title)\b/i.test(source.text)) {
-    if (/"_postman_id"|schema\.getpostman\.com/.test(source.text)) {
-      throw new LoaderError('This is a Postman collection, which Faultline cannot read yet.', 'Export the API as OpenAPI from Postman and use that file.');
-    }
-    throw new LoaderError('This is not an OpenAPI or Swagger spec, and not a web page.', 'Faultline reads OpenAPI 3.x and Swagger 2.0 in JSON or YAML, and documentation pages in HTML.');
+  const examples = readExamples(source.text);
+  if (examples && 'spec' in examples) {
+    const inside = parseSpec(examples.spec);
+    if (inside) return toModel(inside, source, 'the design document in an Insomnia export', fetcher);
+    throw new LoaderError('This Insomnia design document does not hold a complete OpenAPI spec.');
   }
+  if (examples) {
+    const api = modelFromRequests(examples, source.location);
+    if (api.endpoints.length) return api;
+    throw new LoaderError(`There are no requests Faultline can test in this file. It was understood by ${examples.foundBy}.`, api.warnings.join(' '));
+  }
+
+  if (!/<(!doctype|html|body|div|h1|p|script|title)\b/i.test(source.text)) throw unknownFormat(source.text);
 
   const found = await findSpec(source, fetcher);
   if (found) return toModel(found.document, found.source, found.foundBy, fetcher);
@@ -37,6 +47,31 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
     'No endpoints were found on this page. It may build its content with JavaScript, which Faultline does not run.',
     `Look for a link to an openapi.json or swagger.json file in the documentation and use that address. ${SAVE_PAGE}`,
   );
+}
+
+/** Files that hold example requests: collections, recordings and request files. */
+function readExamples(text: string): Examples | { spec: string } | undefined {
+  if (/^\s*[{[]/.test(text) || /^type:\s*["']?(?:collection|spec)\.insomnia\.rest/m.test(text)) {
+    const file = parseText(text);
+    if (typeof file !== 'object' || file === null) return undefined;
+    const known = file as Record<string, any>;
+    if (Array.isArray(known.requests) && Array.isArray(known.order)) throw new LoaderError('This is a version 1 Postman collection, which Faultline cannot read.', 'Export it from Postman again as "Collection v2.1".');
+    return readPostman(known) ?? readInsomnia(known) ?? readHar(known) ?? readBrunoJson(known);
+  }
+  return /^\s*</.test(text) ? undefined : (readHurl(text) ?? readBru(text) ?? readHttpFile(text) ?? readCurlFile(text));
+}
+
+const OTHER_KINDS: [RegExp, string][] = [
+  [/^\s*asyncapi["']?\s*:|"asyncapi"\s*:/m, 'This is an AsyncAPI document. It describes messages, and Faultline tests REST endpoints.'],
+  [/<(?:\w+:)?definitions\b[^>]*wsdl/i, 'This is a WSDL file. It describes a SOAP service, and Faultline tests REST endpoints.'],
+  [/^\s*syntax\s*=\s*["']proto[23]["']/m, 'This is a Protocol Buffers file. It describes a gRPC service, and Faultline tests REST endpoints.'],
+  [/^\s*(?:type|extend type)\s+(?:Query|Mutation)\b|^\s*schema\s*\{|"__schema"\s*:/m, 'This is a GraphQL schema, and Faultline tests REST endpoints.'],
+];
+
+function unknownFormat(text: string): LoaderError {
+  const other = OTHER_KINDS.find(([pattern]) => pattern.test(text))?.[1];
+  if (other) return new LoaderError(other, 'If the service also has REST endpoints, use their OpenAPI file.');
+  return new LoaderError('Faultline does not know this kind of file.', 'It reads OpenAPI and Swagger files, web pages, Postman, Insomnia and Bruno collections, browser recordings (HAR), and .http, Hurl and curl files.');
 }
 
 function read(input: DocsInput, fetcher: DocsFetcher): Promise<SourceText> {

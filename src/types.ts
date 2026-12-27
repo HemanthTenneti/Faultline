@@ -48,11 +48,11 @@ export interface Endpoint {
 export interface ApiModel {
   title: string;
   version: string;
-  source: { kind: 'openapi' | 'html'; location: string; specVersion?: string; foundBy: string };
+  source: { kind: 'openapi' | 'html' | 'requests'; location: string; specVersion?: string; foundBy: string };
   servers: string[];
   endpoints: Endpoint[];
   warnings: string[];
-  /** The upgraded spec that schema references point into. Empty for HTML sources. */
+  /** The upgraded spec that schema references point into. Empty for pages and example requests. */
   document: Record<string, unknown>;
 }
 

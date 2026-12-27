@@ -104,7 +104,7 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
       <div className="intro">
       <h1 tabIndex={-1}>{api.title}</h1>
       <p className="lead">
-        {count(api.endpoints.length, 'endpoint')} found. {api.source.kind === 'openapi' ? 'They come from a spec, so types and rules are reliable.' : 'They were read from a web page, so types and required fields are guesses. Check the list below.'}
+        {count(api.endpoints.length, 'endpoint')} found. {api.source.kind === 'openapi' ? 'They come from a spec, so types and rules are reliable.' : `They ${api.source.kind === 'html' ? 'were read from written documentation' : 'come from example requests'}, so types and required fields are guesses. Check the list below.`}
       </p>
       <Problem error={error} />
       {api.warnings.length ? (

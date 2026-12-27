@@ -1,0 +1,6 @@
+{ "name": "Paper shop", "version": "1", "items": [
+  { "type": "folder", "name": "Papers", "items": [
+    { "type": "http", "name": "Read a paper", "request": { "url": "{{baseUrl}}/papers/:id", "method": "GET", "headers": [{ "name": "X-Old", "value": "1", "enabled": false }], "params": [{ "name": "id", "value": "42", "type": "path", "enabled": true }, { "name": "full", "value": "true", "type": "query", "enabled": true }], "body": { "mode": "none" }, "auth": { "mode": "bearer", "bearer": { "token": "PLANTED-SECRET-1" } } } }
+  ] },
+  { "type": "http", "name": "Sign in", "request": { "url": "{{baseUrl}}/login", "method": "POST", "headers": [], "params": [], "body": { "mode": "formUrlEncoded", "formUrlEncoded": [{ "name": "user", "value": "ada", "enabled": true }, { "name": "password", "value": "PLANTED-SECRET-2", "enabled": true }] }, "auth": { "mode": "none" } } }
+], "environments": [{ "name": "Local", "variables": [{ "name": "baseUrl", "value": "http://localhost:4000", "enabled": true, "secret": false }] }] }
