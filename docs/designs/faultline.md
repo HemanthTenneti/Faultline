@@ -206,7 +206,7 @@ Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`
 *   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials. If the valid request itself gives a 5xx, that is one finding and the endpoint stops there. Auth cases for all endpoints run at the end of the scan, in case bad credentials lock the account.
 *   **Throttling.** On 429, Faultline waits as told (at most 30 seconds) and retries twice, then marks the case inconclusive.
 *   **Lost API.** After three network failures in a row, Faultline repeats a GET that worked earlier, or opens a connection if there was none, three times over five seconds. If all fail, the scan stops, the first request that failed is reported as the possible cause, and partial reports are written. If one works, the endpoint's remaining cases are marked inconclusive.
-*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. `--include` and `--exclude` select endpoints.
+*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. `--include` and `--exclude` select endpoints, and `--method` limits every request, lookups included. `--create-test-data` and `--clean-up` are the only exceptions to `--method`: one sends valid create requests, the other deletes records that this scan made.
 *   **Access to other users' records.** Another user's IDs come from `--other-id`. A success there is reported as a possible IDOR, marked "needs review" because the record may be public. Without the flag the check does not run, and the report lists it as not tested. Guessing neighbouring IDs was dropped: a success would say nothing about who owns the record.
 
 ### Judging
@@ -495,6 +495,7 @@ interface CaseResult {
 *   **API keys listed as parameters.** A header or query parameter that the login already fills in is not tested as input. Otherwise the "missing" case would still send the real key.
 *   **Base URL.** An address that holds a user name or password is refused, because reports show the address.
 *   **Secret names in responses.** Every text and number below a name such as `tokens` or `secret` is hidden, also inside lists and objects.
+*   **Method filter, test data and clean-up** were added after the first release. `ResourcePool` keeps the records that a create request made, in order. It leaves out IDs that a list showed earlier, and IDs that a second create returned with a status other than 201, because such an API returns existing records. Clean-up runs in `src/scanner.ts` after the scan, also after a cancelled one. It makes two rounds, so that a record refused because of a dependent one gets a second try, and stops after three requests without an answer.
 
 ### Verification Plan
 

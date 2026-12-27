@@ -1,4 +1,4 @@
-import type { Credentials, DocsInput, ScanOptions } from '../../src/types.ts';
+import { METHODS, type Credentials, type DocsInput, type Method, type ScanOptions } from '../../src/types.ts';
 import type { Inspected, Sample } from './types.ts';
 import { looksLikeProduction } from '../../src/cli/safety.ts';
 
@@ -11,6 +11,10 @@ export interface Settings {
   user: string;
   password: string;
   readOnly: boolean;
+  /** Methods that are never sent. */
+  leftMethods: ReadonlySet<Method>;
+  createTestData: boolean;
+  cleanUp: boolean;
   /** IDs of the endpoints that are left out. */
   left: ReadonlySet<string>;
   confirmed: boolean;
@@ -40,6 +44,9 @@ export function firstSettings(api: Inspected, sample?: Sample): Settings {
     user: '',
     password: '',
     readOnly: false,
+    leftMethods: new Set(),
+    createTestData: false,
+    cleanUp: false,
     left: new Set(),
     confirmed: false,
     rate: sample ? '50' : '5',
@@ -49,6 +56,11 @@ export function firstSettings(api: Inspected, sample?: Sample): Settings {
     otherIds: Object.entries(sample?.otherIds ?? {}).map(([name, value]) => `${name}=${value}`).join('\n'),
   };
 }
+
+export const methodOf = (endpoint: { id: string }): Method => endpoint.id.split(' ')[0] as Method;
+/** The methods that the docs use, in the usual order. */
+export const methodsOf = (api: Inspected): Method[] => METHODS.filter((method) => api.endpoints.some((e) => !e.unsupported && methodOf(e) === method));
+export const isChosen = (endpoint: Inspected['endpoints'][number], { left, leftMethods }: Pick<Settings, 'left' | 'leftMethods'>): boolean => !endpoint.unsupported && !left.has(endpoint.id) && !leftMethods.has(methodOf(endpoint));
 
 /** Consent to test a production address holds for that address only. */
 export const withChange = <K extends keyof Settings>(settings: Settings, key: K, value: Settings[K]): Settings => ({ ...settings, ...(key === 'baseUrl' ? { confirmed: false } : {}), [key]: value });
@@ -92,9 +104,9 @@ export function toOptions(s: Settings, docs: DocsInput, api: Inspected): { optio
   if (!params) problems.params = 'Write one name=value on each line.';
   const otherIds = pairs(s.otherIds);
   if (!otherIds) problems.otherIds = 'Write one name=value on each line.';
-  const chosen = api.endpoints.filter((e) => !e.unsupported && !s.left.has(e.id));
+  const chosen = api.endpoints.filter((e) => isChosen(e, s));
   if (!chosen.length) problems.left = 'Choose at least one endpoint.';
 
   if (Object.keys(problems).length) return { problems };
-  return { options: { docs, baseUrl, credentials, rate, timeoutMs: timeout * 1000, maxCases, readOnly: s.readOnly, include: [], exclude: [...s.left], params: params!, otherIds: otherIds! } };
+  return { options: { docs, baseUrl, credentials, rate, timeoutMs: timeout * 1000, maxCases, readOnly: s.readOnly, methods: s.leftMethods.size ? METHODS.filter((method) => !s.leftMethods.has(method)) : [], createTestData: s.createTestData && !s.readOnly, cleanUp: s.cleanUp && !s.readOnly, include: [], exclude: [...s.left], params: params!, otherIds: otherIds! } };
 }

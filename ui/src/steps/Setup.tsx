@@ -1,8 +1,8 @@
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { DocsInput, ScanOptions } from '../../../src/types.ts';
+import type { DocsInput, Method, ScanOptions } from '../../../src/types.ts';
 import { plan } from '../api.ts';
 import { Problem } from '../Problem.tsx';
-import { documentedServer, isProduction, toOptions, withChange, type Problems, type Settings } from '../settings.ts';
+import { documentedServer, isChosen, isProduction, methodOf, methodsOf, toOptions, withChange, type Problems, type Settings } from '../settings.ts';
 import type { Inspected, Planned } from '../types.ts';
 
 interface Props {
@@ -33,7 +33,13 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
   const server = documentedServer(api);
   const production = isProduction(settings.baseUrl.trim());
   const usable = useMemo(() => api.endpoints.filter((e) => !e.unsupported), [api]);
-  const chosen = usable.filter((e) => !settings.left.has(e.id)).length;
+  const chosen = usable.filter((e) => isChosen(e, settings)).length;
+  const methods = useMemo(() => methodsOf(api), [api]);
+  const setMethod = (method: Method, on: boolean) => {
+    const left = new Set(settings.leftMethods);
+    if (on) left.delete(method); else left.add(method);
+    set('leftMethods', left);
+  };
   const needLogin = usable.filter((e) => e.auth === 'required').length;
 
   const check = (): ScanOptions | undefined => {
@@ -112,6 +118,32 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
           <input type="checkbox" checked={settings.readOnly} onChange={(event) => set('readOnly', event.target.checked)} />
           Only read: send no request that could change data
         </label>
+        <fieldset>
+          <legend>Kinds of request to send</legend>
+          <div className="choices">
+            {methods.map((method) => (
+              <label key={method} className="check">
+                <input type="checkbox" checked={!settings.leftMethods.has(method)} onChange={(event) => setMethod(method, event.target.checked)} />
+                {method}
+              </label>
+            ))}
+          </div>
+          <p className="quiet">GET reads, POST usually creates, PUT and PATCH change, DELETE removes.</p>
+        </fieldset>
+      </section>
+
+      <section>
+        <h2>Test records</h2>
+        <label className="check">
+          <input type="checkbox" checked={settings.createTestData && !settings.readOnly} disabled={settings.readOnly} onChange={(event) => set('createTestData', event.target.checked)} aria-describedby="create-help" />
+          Create test records when a test needs one
+        </label>
+        <p id="create-help" className="quiet">Matters if you left POST out above. Without it, changing and deleting can only be tested on IDs that you give under Advanced.</p>
+        <label className="check">
+          <input type="checkbox" checked={settings.cleanUp && !settings.readOnly} disabled={settings.readOnly} onChange={(event) => set('cleanUp', event.target.checked)} aria-describedby="clean-help" />
+          Delete the records this scan makes when it ends
+        </label>
+        <p id="clean-help" className="quiet">{settings.readOnly ? 'A read-only scan makes no records.' : 'Works even if you left DELETE out above. The results name anything that could not be removed.'}</p>
       </section>
 
       <section>
@@ -185,19 +217,19 @@ function EndpointList({ api, settings, onChange, problem, chosen, usable }: { ap
       </div>
       {shown.length ? (
         <ul className="endpoints" tabIndex={0} aria-label="Endpoints">
-          {shown.map((e) => <EndpointRow key={e.id} endpoint={e} on={!settings.left.has(e.id)} onToggle={toggle} />)}
+          {shown.map((e) => <EndpointRow key={e.id} endpoint={e} on={!settings.left.has(e.id)} methodOff={settings.leftMethods.has(methodOf(e))} onToggle={toggle} />)}
         </ul>
       ) : <p>No endpoint matches “{filter}”.</p>}
     </section>
   );
 }
 
-const EndpointRow = memo(function EndpointRow({ endpoint: { id, summary, unsupported }, on, onToggle }: { endpoint: Inspected['endpoints'][number]; on: boolean; onToggle: (id: string, on: boolean) => void }) {
+const EndpointRow = memo(function EndpointRow({ endpoint: { id, summary, unsupported }, on, methodOff, onToggle }: { endpoint: Inspected['endpoints'][number]; on: boolean; methodOff: boolean; onToggle: (id: string, on: boolean) => void }) {
   return (
     <li>
       <label className="check">
-        <input type="checkbox" checked={on && !unsupported} disabled={Boolean(unsupported)} onChange={(event) => onToggle(id, event.target.checked)} />
-        <span><span className="id">{id}</span> <span className="quiet">{unsupported ? `Cannot be tested. ${unsupported}` : summary}</span></span>
+        <input type="checkbox" checked={on && !unsupported && !methodOff} disabled={Boolean(unsupported) || methodOff} onChange={(event) => onToggle(id, event.target.checked)} />
+        <span><span className="id">{id}</span> <span className="quiet">{unsupported ? `Cannot be tested. ${unsupported}` : methodOff ? `Left out, because ${methodOf({ id })} is switched off above.` : summary}</span></span>
       </label>
     </li>
   );
@@ -208,7 +240,7 @@ function Preview({ plan: { endpoints }, onClose }: { plan: Planned; onClose: () 
   return (
     <>
       <h2 id="preview-title">{count(total, 'request')} planned</h2>
-      <p className="quiet">Nothing has been sent. A scan may send a few more, to look up IDs or repeat a crash.</p>
+      <p className="quiet">Nothing has been sent. A scan may send a few more, to look up IDs, repeat a crash or delete its own records.</p>
       <div className="scroll" tabIndex={0} role="group" aria-label="Planned requests">
         {endpoints.map((e) => (e.skipped ? <p key={e.id}><span className="id">{e.id}</span> <span className="quiet">Skipped. {e.skipped}</span></p> : <PlannedEndpoint key={e.id} endpoint={e} />))}
       </div>

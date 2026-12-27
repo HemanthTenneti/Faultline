@@ -1,5 +1,5 @@
 import { UsageError } from '../engine.ts';
-import type { Credentials, DocsInput, ScanOptions } from '../types.ts';
+import { METHODS, type Credentials, type DocsInput, type Method, type ScanOptions } from '../types.ts';
 
 type Fields = Record<string, unknown>;
 const isObject = (value: unknown): value is Fields => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -24,6 +24,10 @@ function texts(body: Fields, name: string): string[] {
   const value = body[name] ?? [];
   return Array.isArray(value) && value.every((item) => typeof item === 'string') ? value : refuse(name, 'a list of texts');
 }
+function methods(body: Fields): Method[] {
+  const value = texts(body, 'methods');
+  return value.every((name) => (METHODS as readonly string[]).includes(name)) ? (value as Method[]) : refuse('methods', `a list of ${METHODS.join(', ')}`);
+}
 function pairs(body: Fields, name: string): Record<string, string> {
   const value = body[name] ?? {};
   return isObject(value) && Object.values(value).every((item) => typeof item === 'string') ? (value as Record<string, string>) : refuse(name, 'a set of names and values');
@@ -45,6 +49,9 @@ export function readOptions(body: unknown): ScanOptions {
     timeoutMs: number(fields, 'timeoutMs', false),
     maxCases: number(fields, 'maxCases', true),
     readOnly: fields.readOnly === true,
+    methods: methods(fields),
+    createTestData: fields.createTestData === true,
+    cleanUp: fields.cleanUp === true,
     include: texts(fields, 'include'),
     exclude: texts(fields, 'exclude'),
     params: pairs(fields, 'params'),

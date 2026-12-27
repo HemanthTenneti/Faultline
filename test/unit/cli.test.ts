@@ -131,3 +131,41 @@ test('text from the docs cannot send control codes to the terminal', async () =>
   for (const { out, err } of all) expect(out + err).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
   expect(all[0]!.out).toContain('Evil');
 });
+
+describe('methods and test data', () => {
+  const twoMethods = () => writeFileSync(spec(), JSON.stringify({ openapi: '3.1.0', info: { title: 'Tiny', version: '1' }, paths: { '/a': { get: { responses: {} }, post: { responses: {} } } } }));
+  const planned = async (...args: string[]) => {
+    twoMethods();
+    const { code, out, err } = await cli(['scan', spec(), '--base-url', 'http://localhost:1', '--dry-run', ...args]);
+    return { code, err, methods: [...new Set([...out.matchAll(/^ {2}([A-Z]+) +http/gm)].map(([, method]) => method))].sort() };
+  };
+
+  test.each([
+    [['--method', 'post'], ['POST']],
+    [['--method', 'GET, post'], ['GET', 'POST']],
+    [['--method', 'GET', '--method', 'POST'], ['GET', 'POST']],
+    [['--method', 'GET,POST', '--exclude-method', 'get'], ['POST']],
+  ])('%j sends %j', async (args, wanted) => expect((await planned(...args)).methods).toEqual(wanted));
+
+  test('--exclude-method also holds for methods the docs do not list', async () => {
+    const { methods } = await planned('--exclude-method', 'POST,PUT,PATCH,DELETE');
+    expect(methods).toEqual(['GET']);
+  });
+
+  test.each([[['--method', 'FETCH'], 'FETCH'], [['--method', ','], 'GET, HEAD'], [['--method', 'GET', '--exclude-method', 'GET'], 'No method is left'], [['--read-only', '--clean-up'], 'read-only']])('%j is refused with a reason', async (args, reason) => {
+    const { code, err } = await planned(...args);
+    expect(code).toBe(2);
+    expect(err).toContain(reason);
+  });
+
+  test('the dry run says that clean-up would follow', async () => {
+    twoMethods();
+    expect((await cli(['scan', spec(), '--base-url', 'http://localhost:1', '--dry-run', '--clean-up'])).out).toContain('deletes the records it made');
+  });
+
+  test('if nothing could be tested, the terminal says why', async () => {
+    writeFileSync(spec(), JSON.stringify({ openapi: '3.1.0', info: { title: 'Tiny', version: '1' }, paths: { '/a': { post: { responses: {} } }, '/a/{id}': { delete: { parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'integer' } }], responses: {} } } } }));
+    const { out } = await cli(['scan', spec(), '--base-url', await serve(), '--method', 'DELETE']);
+    expect(out).toMatch(/DELETE \/a\/\{id\}.*--create-test-data/);
+  });
+});

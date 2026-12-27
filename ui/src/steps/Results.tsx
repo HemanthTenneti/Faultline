@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { byWeight, count, duration, endpointLine, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, tested, unclear, verdict } from '../../../src/reporter/common.ts';
+import { byWeight, count, duration, endpointLine, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict } from '../../../src/reporter/common.ts';
 import type { SlimEndpointResult, SlimResult } from '../../../src/reporter/json.ts';
 import { tracePoints } from '../../../src/reporter/trace.ts';
 import type { CaseResult, Finding } from '../../../src/types.ts';
@@ -41,6 +41,7 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
     return more;
   }, [groups]);
   const left = skipped(result);
+  const testData = testDataLines(result);
 
   return (
     <>
@@ -64,6 +65,7 @@ export function ResultsStep({ result, onAgain }: { result: SlimResult; onAgain: 
         <ul className="record">{endpoints.map((e) => <EndpointRow key={e.endpoint.id} result={e} />)}</ul>
       </section>
       {left.length ? <section><h2>Skipped endpoints</h2><ul>{left.map((e) => <li key={e.endpoint.id}><span className="id">{e.endpoint.id}</span> <span className="quiet">{e.note}</span></li>)}</ul></section> : null}
+      {testData.length ? <section><h2>Test data</h2><ul>{testData.map((text) => <li key={text}>{text}</li>)}</ul></section> : null}
       {result.notTested.length ? <section><h2>Not tested</h2><ul>{result.notTested.map((text) => <li key={text}>{text}</li>)}</ul></section> : null}
     </>
   );

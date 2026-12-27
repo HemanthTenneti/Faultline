@@ -18,6 +18,7 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
   const [rows, setRows] = useState<Row[]>([]);
   const [current, setCurrent] = useState<string>();
   const [stopping, setStopping] = useState(false);
+  const [cleaning, setCleaning] = useState<number>();
   const started = useRef(false);
 
   useEffect(() => {
@@ -36,6 +37,7 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
           const row = next.get((id = event.endpointId))!;
           next.set(id, { ...row, points: [...row.points, ...tracePoints([event.result])], found: row.found + event.result.findings.length });
         }
+        if (event.type === 'cleaning') setCleaning(event.records);
         if (event.type === 'finished' || event.type === 'error') {
           finished = true;
           if (event.type === 'finished') onDone(event.result);
@@ -61,7 +63,7 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
   return (
     <>
       <h1 tabIndex={-1}>Testing {title}</h1>
-      <p role="status" className="lead">{rows.length ? `Endpoint ${reached.length} of ${rows.length}` : 'Reading the docs…'}</p>
+      <p role="status" className="lead">{cleaning !== undefined ? `Removing ${cleaning.toLocaleString('en-US')} test ${cleaning === 1 ? 'record' : 'records'}…` : rows.length ? `Endpoint ${reached.length} of ${rows.length}` : 'Reading the docs…'}</p>
       <progress aria-label="Endpoints tested" max={rows.length || 1} value={reached.length} />
       <p className="quiet">{sent.toLocaleString('en-US')} requests judged, {found.toLocaleString('en-US')} findings so far. Keep this page open.</p>
 
@@ -70,7 +72,7 @@ export function ProgressStep({ title, options, confirmed, onDone, onFailed }: { 
         <Trace points={now?.points ?? []} length={now?.planned ?? 1} label={`${now?.points.length ?? 0} of ${now?.planned ?? 0} requests judged, ${now?.found ?? 0} findings`} />
       </section>
       <p className="actions">
-        <button type="button" disabled={stopping} onClick={() => {
+        <button type="button" disabled={stopping || cleaning !== undefined} onClick={() => {
           setStopping(true);
           stopScan().catch(onFailed);
         }}>{stopping ? 'Stopping…' : 'Stop and show results'}</button>

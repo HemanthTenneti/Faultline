@@ -1,5 +1,5 @@
 import type { CaseResult, Finding } from '../types.ts';
-import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, tested, unclear, verdict, when } from './common.ts';
+import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
 import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { HEIGHT, tracePaths, tracePoints } from './trace.ts';
 
@@ -89,6 +89,7 @@ ${notes.length ? `<details><summary>Inconclusive cases</summary><div class="body
   })
   .join('\n')}
 ${list('Skipped endpoints', skipped(result).map((s) => `${e(s.endpoint.id)}: ${e(s.note ?? '')}`))}
+${list('Test data', testDataLines(result).map(e))}
 ${list('Not tested', result.notTested.map(e))}
 ${list('Notes about the docs', api.warnings.map(e))}
 ${list('How to read this report', MEANINGS.map(([label, meaning]) => `<strong>${label}.</strong> ${meaning}`))}

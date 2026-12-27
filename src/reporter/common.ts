@@ -1,4 +1,4 @@
-import type { CaseResult, Finding } from '../types.ts';
+import type { CaseResult, Finding, TestData } from '../types.ts';
 import type { SlimEndpointResult as EndpointResult, SlimResult as ScanResult } from './json.ts';
 import { LEVEL } from './trace.ts';
 
@@ -55,6 +55,24 @@ export function endpointLine(endpoint: EndpointResult): string {
   if (inconclusive) parts.push(`${inconclusive} inconclusive`);
   if (endpoint.omittedCases) parts.push(`${endpoint.omittedCases} left out by the case limit or for their size`);
   return `${parts.join(', ')}.`;
+}
+
+const SHOWN = 20;
+/** What the scan created to test with, and what became of it. */
+export function testDataLines({ testData }: { testData?: TestData }): string[] {
+  if (!testData) return [];
+  const lines: string[] = [];
+  const made = testData.setup.filter((s) => !s.problem).map((s) => s.id);
+  if (made.length) lines.push(`Created test data with ${made.join(', ')}. Only the valid request was sent there.`);
+  for (const { id, problem } of testData.setup) if (problem) lines.push(`Could not create test data with ${id}. ${problem}`);
+  if (testData.cleanUp) {
+    const { removed, left } = testData.cleanUp;
+    lines.push(removed || left.length ? `Removed ${count(removed, 'record')} that this scan made.` : 'No record of this scan was left to remove.');
+    const reasons = new Map<string, string[]>();
+    for (const { what, why } of left) reasons.set(why, [...(reasons.get(why) ?? []), what]);
+    for (const [why, what] of reasons) lines.push(`Not removed: ${what.slice(0, SHOWN).join(', ')}${what.length > SHOWN ? ` and ${what.length - SHOWN} more` : ''}. Reason: ${why.replace(/\.$/, '')}.`);
+  }
+  return lines;
 }
 
 export const requestText = ({ request }: CaseResult): string => [`${request.method} ${request.url}`, ...Object.entries(request.headers).map(([name, value]) => `${name}: ${value}`), ...(request.body === undefined ? [] : ['', request.body])].join('\n');

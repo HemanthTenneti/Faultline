@@ -153,3 +153,12 @@ describe('scanning', () => {
     expect(await response.json()).toMatchObject({ error: expect.stringContaining('No endpoint') });
   });
 });
+
+test('test data is made and removed, and odd methods are refused', async () => {
+  const s = await sample();
+  const all = await events(await post('/api/scan', options(s, { methods: ['DELETE'], createTestData: true, cleanUp: true })));
+  expect(all.some((e) => e.type === 'cleaning')).toBe(true);
+  const last = all.at(-1) as Extract<ScanEvent, { type: 'finished' }>;
+  expect(last.result.testData).toMatchObject({ setup: [{ id: 'POST /users' }], cleanUp: { left: [] } });
+  expect((await post('/api/plan', options(s, { methods: ['FETCH'] }))).status).toBe(400);
+});

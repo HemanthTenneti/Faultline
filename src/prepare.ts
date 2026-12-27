@@ -1,7 +1,10 @@
-import { collectionOf } from './generator/context.ts';
+import { buildBaseline } from './generator/baseline.ts';
+import { collectionOf, valueFor } from './generator/context.ts';
 import { loadApi } from './loader/index.ts';
 import { SchemaRegistry } from './schema/registry.ts';
 import { credentialsFor } from './runner/credentials.ts';
+import { collectionFor, shapeOf } from './runner/resource-pool.ts';
+import { listFields } from './schema/fields.ts';
 import type { ApiModel, Credentials, Endpoint, Method, ScanOptions } from './types.ts';
 
 /** The scan was asked for in a way that cannot work. */
@@ -18,10 +21,16 @@ export interface Prepared {
   registry: SchemaRegistry;
   /** The chosen endpoints, in the order they are scanned. */
   endpoints: Endpoint[];
+  /** Create endpoints that are not tested, but may make the records that the chosen ones need. */
+  setup: Endpoint[];
+  /** Documented ways to delete a record, for clean-up. */
+  removers: Endpoint[];
   notTested: string[];
 }
 
 export const isRead = (method: Method): boolean => method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+/** Whether a test may send this method at all. */
+export const allows = (method: Method, { readOnly, methods }: Pick<ScanOptions, 'readOnly' | 'methods'>): boolean => (!readOnly || isRead(method)) && (!methods.length || methods.includes(method));
 const paramCount = (path: string): number => path.split('{').length - 1;
 
 /** Why an endpoint is never sent a request, as far as that can be known in advance. */
@@ -65,6 +74,29 @@ export const matchesPattern = (pattern: string, endpoint: Endpoint): boolean => 
   return regex.test(endpoint.id) || regex.test(endpoint.path);
 };
 
+/** The create endpoints that make what the chosen endpoints need: parents in the path, records named in the body, and so on. */
+function createsFor(chosen: Endpoint[], candidates: Endpoint[], registry: SchemaRegistry, params: Record<string, string>): Endpoint[] {
+  const needed = new Set<Endpoint>();
+  const queue = [...chosen];
+  for (const endpoint of queue) {
+    const collections = [...endpoint.path.matchAll(/\{([^}]+)\}/g)].filter(([, name]) => valueFor(params, endpoint.path, name!) === undefined).map(([, name]) => shapeOf(collectionOf(endpoint.path, name!)));
+    const built = buildBaseline(endpoint, registry);
+    const fields = 'plan' in built ? listFields(endpoint, registry, built.plan.body && 'value' in built.plan.body ? built.plan.body.value : undefined) : [];
+    for (const { in: where, label } of fields) {
+      const name = label.split('.').pop()!;
+      if (where === 'path' || params[name] !== undefined) continue;
+      const collection = collectionFor(name, candidates.map((e) => shapeOf(e.path)));
+      if (collection !== undefined) collections.push(collection);
+    }
+    for (const create of candidates) {
+      if (!collections.includes(shapeOf(create.path)) || needed.has(create)) continue;
+      needed.add(create);
+      queue.push(create);
+    }
+  }
+  return [...needed];
+}
+
 /** Docs often list an API key as an ordinary parameter too. The login already sends it, so it is not input to test. */
 function withoutLoginParams(endpoint: Endpoint, credentials: Credentials): Endpoint {
   const documented = endpoint.security.flat().flatMap((s) => (s.type === 'apiKey' && s.in !== 'cookie' ? [{ in: s.in, name: s.name }] : []));
@@ -105,13 +137,24 @@ export async function prepare(options: ScanOptions): Promise<Prepared> {
   const loaded = await loadApi(options.docs);
   const api: ApiModel = { ...loaded, warnings: [...loaded.warnings] };
 
-  const chosen = api.endpoints.filter((e) => (!options.include.length || options.include.some((p) => matchesPattern(p, e))) && !options.exclude.some((p) => matchesPattern(p, e)));
+  if (options.readOnly && (options.createTestData || options.cleanUp)) {
+    throw new UsageError('A read-only scan cannot create or delete records.', 'Leave out --read-only, or leave out --create-test-data and --clean-up.');
+  }
+
+  const kept = api.endpoints.filter((e) => !options.exclude.some((p) => matchesPattern(p, e)));
+  const matching = kept.filter((e) => !options.include.length || options.include.some((p) => matchesPattern(p, e)));
+  const chosen = matching.filter((e) => !options.methods.length || options.methods.includes(e.method));
+  if (matching.length && !chosen.length) {
+    throw new UsageError(`No endpoint uses ${options.methods.join(' or ')}, so nothing is left after --method and --exclude-method.`, `The docs use ${[...new Set(matching.map((e) => e.method))].join(', ')}.`);
+  }
   if (!chosen.length) {
     throw api.endpoints.length
       ? new UsageError('No endpoint is left after --include and --exclude.', `Patterns are matched against "GET /users" or "/users", with * for any text. The docs list, for example, "${api.endpoints[0]!.id}".`)
       : new UsageError('The documentation lists no endpoints.', 'Check that it is the right document, or pass the spec itself.');
   }
-  checkAmbiguous('--param', options.params, chosen);
+  const registry = new SchemaRegistry(api.document);
+  const setup = options.createTestData ? createsFor(chosen, kept.filter((e) => e.method === 'POST' && !e.unsupported && !chosen.includes(e)), registry, options.params) : [];
+  checkAmbiguous('--param', options.params, [...chosen, ...setup]);
   checkAmbiguous('--other-id', options.otherIds, chosen);
 
   const prefixes = api.servers.flatMap((server) => {
@@ -126,10 +169,18 @@ export async function prepare(options: ScanOptions): Promise<Prepared> {
 
   const notTested: string[] = [];
   const left = api.endpoints.length - chosen.length;
-  if (left) notTested.push(`${left} endpoint${left === 1 ? '' : 's'} left out by --include or --exclude.`);
+  if (left) notTested.push(`${left} endpoint${left === 1 ? '' : 's'} left out by --include, --exclude or --method.`);
   if (options.readOnly) notTested.push('Requests that change data, because this is a read-only scan.');
   if (!Object.keys(options.otherIds).length && chosen.some((e) => e.method === 'GET' && e.auth === 'required' && e.path.includes('{'))) {
     notTested.push("Whether one user can read another user's records. To test it, pass the ID of a record that the credentials should not reach, with --other-id.");
   }
-  return { api, registry: new SchemaRegistry(api.document), endpoints: scanOrder(chosen.map((e) => withoutLoginParams(e, options.credentials))), notTested };
+  const ready = (endpoints: Endpoint[]) => endpoints.map((e) => withoutLoginParams(e, options.credentials));
+  return {
+    api,
+    registry,
+    endpoints: scanOrder(ready(chosen)),
+    setup: scanOrder(ready(setup)),
+    removers: ready(kept.filter((e) => e.method === 'DELETE' && e.path.endsWith('}') && !e.unsupported)),
+    notTested,
+  };
 }

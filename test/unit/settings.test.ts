@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { Inspected } from '../../ui/src/types.ts';
-import { documentedServer, firstSettings, toOptions, withChange, type Settings } from '../../ui/src/settings.ts';
+import { documentedServer, firstSettings, methodsOf, toOptions, withChange, type Settings } from '../../ui/src/settings.ts';
 
 const api: Inspected = { title: 'T', version: '1', source: { kind: 'openapi', location: 'https://docs.x.test/openapi.json', foundBy: '' }, servers: ['/v1'], warnings: [], endpoints: [{ id: 'GET /a', auth: 'none', certainty: 'spec' }, { id: 'POST /b', auth: 'none', certainty: 'spec', unsupported: 'Files.' }] };
 const read = (change: Partial<Settings>) => toOptions({ ...firstSettings(api), ...change }, 'https://x', api);
@@ -35,4 +35,17 @@ describe('settings form', () => {
   });
 
   test('credentials of another kind are not sent', () => expect(read({ bearer: 'left-over' })).toMatchObject({ options: { credentials: {} } }));
+
+  test('methods, test data and clean-up', () => {
+    const docs: Inspected = { ...api, endpoints: [{ id: 'GET /a', auth: 'none', certainty: 'spec' }, { id: 'DELETE /a/{id}', auth: 'none', certainty: 'spec' }] };
+    const options = (change: Partial<Settings>) => {
+      const result = toOptions({ ...firstSettings(docs), ...change }, 'https://x', docs);
+      return 'options' in result ? result.options : result.problems;
+    };
+    expect(methodsOf(docs)).toEqual(['GET', 'DELETE']);
+    expect(options({})).toMatchObject({ methods: [], createTestData: false, cleanUp: false });
+    expect(options({ leftMethods: new Set(['GET'] as const), createTestData: true, cleanUp: true })).toMatchObject({ methods: expect.not.arrayContaining(['GET']), createTestData: true, cleanUp: true });
+    expect(options({ readOnly: true, createTestData: true, cleanUp: true })).toMatchObject({ createTestData: false, cleanUp: false });
+    expect(options({ leftMethods: new Set(['GET', 'DELETE'] as const) })).toHaveProperty('left');
+  });
 });

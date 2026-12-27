@@ -65,6 +65,17 @@ describe('reports', () => {
     expect(json.endpoints[0].endpoint).not.toHaveProperty('responses');
   });
 
+  test('test data and what is left of it are named', () => {
+    const left = Array.from({ length: 23 }, (_, i) => ({ what: `/users/${i}`, why: 'its DELETE was answered with 500' }));
+    const { html, markdown } = buildReports(result([], { testData: { setup: [{ id: 'POST /users' }, { id: 'POST /shops', problem: 'It was refused with 403.' }], cleanUp: { removed: 1, left } } }));
+    for (const text of ['Removed 1 record that this scan made', 'Could not create test data with POST /shops', '/users/0, /users/1', 'and 3 more']) {
+      expect(html).toContain(text);
+      expect(markdown.replaceAll('\\', '')).toContain(text);
+    }
+    expect(buildReports(sample).html).not.toContain('Test data');
+    expect(buildReports(result([], { testData: { setup: [], cleanUp: { removed: 0, left: [] } } })).markdown).toContain('No record of this scan was left to remove');
+  });
+
   test('a clean scan says so', () => {
     const clean = result([{ endpoint: endpoint('POST /a'), baseline: 'passed', omittedCases: 0, cases: [testCase('valid request')] }]);
     expect(buildReports(clean).markdown).toContain('No failures found');

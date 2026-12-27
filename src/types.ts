@@ -191,6 +191,18 @@ export interface Summary {
   needsReview: number;
 }
 
+export interface TestData {
+  /** Create requests that were sent only to have records to test with. */
+  setup: { id: string; problem?: string }[];
+  cleanUp?: { removed: number; left: Leftover[] };
+}
+/** Something the scan made, or may have made, and could not remove. */
+export interface Leftover {
+  /** The address of the record, or the create request if the record is not known. */
+  what: string;
+  why: string;
+}
+
 export interface ScanResult {
   schemaVersion: 1;
   startedAt: string;
@@ -203,6 +215,8 @@ export interface ScanResult {
   stoppedEarly?: string;
   /** Set when supplied credentials were refused by every endpoint that needs them. */
   credentialsRefused: boolean;
+  /** Set when the scan was allowed to create test data or asked to remove it. */
+  testData?: TestData;
   summary: Summary;
 }
 
@@ -210,6 +224,7 @@ export type ScanEvent =
   | { type: 'started'; endpoints: string[] }
   | { type: 'endpoint'; id: string; plannedCases: number }
   | { type: 'case'; endpointId: string; result: CaseResult }
+  | { type: 'cleaning'; records: number }
   | { type: 'finished'; result: ScanResult };
 
 export interface Credentials {
@@ -231,6 +246,12 @@ export interface ScanOptions {
   timeoutMs: number;
   maxCases: number;
   readOnly: boolean;
+  /** The only methods to send. Empty means all of them. */
+  methods: Method[];
+  /** Send create requests that the other options leave out, if a test needs a record. */
+  createTestData: boolean;
+  /** Delete every record the scan made, whatever `methods` says. */
+  cleanUp: boolean;
   include: string[];
   exclude: string[];
   params: Record<string, string>;

@@ -3,10 +3,10 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { Command, CommanderError, InvalidArgumentError, Option } from 'commander';
 import { inspect, LoaderError, plan, scan, UsageError } from '../engine.ts';
-import { byWeight, count, duration, labelOf, tested, verdict } from '../reporter/common.ts';
+import { byWeight, count, duration, labelOf, skipped, testDataLines, tested, verdict } from '../reporter/common.ts';
 import { buildReports } from '../reporter/index.ts';
 import { exitCode, type FailOn } from '../reporter/summary.ts';
-import type { Credentials, Plan, ScanEvent, ScanOptions, ScanResult } from '../types.ts';
+import { METHODS, type Credentials, type Method, type Plan, type ScanEvent, type ScanOptions, type ScanResult } from '../types.ts';
 import { startUi } from '../server/index.ts';
 import { looksLikeProduction } from './safety.ts';
 
@@ -31,6 +31,12 @@ const number = (check: (n: number) => boolean, wanted: string) => (text: string)
   if (!text.trim() || !check(n)) throw new InvalidArgumentError(`It must be ${wanted}.`);
   return n;
 };
+const methods = (value: string, previous: Method[]): Method[] => {
+  const names = value.split(',').map((name) => name.trim().toUpperCase()).filter(Boolean);
+  const wrong = names.find((name) => !(METHODS as readonly string[]).includes(name));
+  if (!names.length || wrong !== undefined) throw new InvalidArgumentError(`${wrong ? `"${wrong}" is not a method that Faultline can send. ` : ''}Use ${METHODS.join(', ')}, with commas between them.`);
+  return [...new Set([...previous, ...(names as Method[])])];
+};
 const collect = (value: string, previous: string[]) => [...previous, value];
 const pairs = (value: string, previous: Record<string, string>) => {
   const at = value.indexOf('=');
@@ -51,6 +57,10 @@ interface ScanFlags {
   rate: number;
   dryRun?: true;
   readOnly?: true;
+  method: Method[];
+  excludeMethod: Method[];
+  createTestData?: true;
+  cleanUp?: true;
   include: string[];
   exclude: string[];
   param: Record<string, string>;
@@ -81,11 +91,20 @@ function toOptions(docs: string, flags: ScanFlags, { env, cwd }: Io): ScanOption
     timeoutMs: flags.timeout * 1000,
     maxCases: flags.maxCases,
     readOnly: flags.readOnly ?? false,
+    methods: chosenMethods(flags),
+    createTestData: flags.createTestData ?? false,
+    cleanUp: flags.cleanUp ?? false,
     include: flags.include,
     exclude: flags.exclude,
     params: flags.param,
     otherIds: flags.otherId,
   };
+}
+function chosenMethods({ method, excludeMethod }: ScanFlags): Method[] {
+  if (!excludeMethod.length) return method;
+  const left = (method.length ? method : METHODS).filter((name) => !excludeMethod.includes(name));
+  if (!left.length) throw new UsageError('No method is left after --method and --exclude-method.', 'Leave one of them out.');
+  return left;
 }
 const fromCwd = (docs: string, cwd: string) => (/^[a-z][a-z\d+.-]*:\/\//i.test(docs) || isAbsolute(docs) ? docs : resolve(cwd, docs));
 
@@ -117,7 +136,8 @@ function progress(io: Io): (event: ScanEvent) => void {
       if (!io.interactive) io.err(`[${done}/${endpoints}] ${safe(event.id)}${event.plannedCases ? `, ${count(event.plannedCases, 'case')}` : ', skipped'}\n`);
     }
     if (event.type === 'case') cases++;
-    if (io.interactive && event.type !== 'started') io.err(`\r\u001b[K${event.type === 'finished' ? '' : `Endpoint ${done} of ${endpoints}, ${count(cases, 'request')} judged`}`);
+    if (event.type === 'cleaning' && !io.interactive) io.err(`Removing ${count(event.records, 'test record')}\n`);
+    if (io.interactive && event.type !== 'started') io.err(`\r\u001b[K${event.type === 'finished' ? '' : event.type === 'cleaning' ? `Removing ${count(event.records, 'test record')}` : `Endpoint ${done} of ${endpoints}, ${count(cases, 'request')} judged`}`);
   };
 }
 
@@ -126,6 +146,9 @@ function printResult(result: ScanResult, reportDir: string): string {
   const lines = [`${verdict(result)}.`, `${summary.high} high, ${summary.medium} medium, ${summary.low} low, ${summary.needsReview} to review. ${count(summary.casesRun, 'case')} on ${count(summary.endpointsTested, 'endpoint')} in ${duration(result.durationMs)}.`];
   if (result.stoppedEarly) lines.push('', result.stoppedEarly);
   if (result.credentialsRefused) lines.push('', 'The supplied credentials were refused by every endpoint that needs them.');
+  if (!summary.endpointsTested) for (const { endpoint, note } of skipped(result).slice(0, 5)) if (note) lines.push('', `${endpoint.id}: ${note}`);
+  const testData = testDataLines(result);
+  if (testData.length) lines.push('', ...testData);
   const top = tested(result).flatMap((e) => e.cases.flatMap((c) => c.findings.map((finding) => ({ finding, name: c.name, id: e.endpoint.id })))).sort((a, b) => byWeight(a.finding, b.finding));
   if (top.length) lines.push('');
   for (const { finding, name, id } of top.slice(0, 10)) lines.push(`  ${labelOf(finding)}  ${id}, ${name}`, `      ${finding.explanation}`);
@@ -167,6 +190,10 @@ export async function main(args: string[], io: Io): Promise<number> {
     .option('--rate <n>', 'most requests per second', number((n) => n > 0, 'a number above 0'), 5)
     .option('--dry-run', 'list the requests without sending any')
     .option('--read-only', 'send only GET and HEAD requests')
+    .option('--method <list>', 'send only these methods, such as POST,PUT (repeatable)', methods, [])
+    .option('--exclude-method <list>', 'never send these methods (repeatable)', methods, [])
+    .option('--create-test-data', 'send the create requests that a test needs, even if --method or --include leaves them out')
+    .option('--clean-up', 'at the end, delete every record the scan made, even if --method leaves DELETE out')
     .option('--include <pattern>', 'only these endpoints, such as "POST /users*" (repeatable)', collect, [])
     .option('--exclude <pattern>', 'not these endpoints (repeatable)', collect, [])
     .option('--param <name=value>', 'a real value for a parameter, such as id=42 or /users:id=42 (repeatable)', pairs, {})
@@ -182,7 +209,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       if (flags.dryRun) {
         const planned = await plan(options);
         const { document: _document, ...api } = planned.api;
-        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : safe(printPlan(planned)));
+        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : safe(printPlan(planned) + (options.cleanUp ? 'A real scan also deletes the records it made.\n' : '')));
         return;
       }
       if (!options.baseUrl) throw new UsageError('No base URL was given, so there is nothing to test.', 'Pass the address of the API to test, for example --base-url http://localhost:3000');

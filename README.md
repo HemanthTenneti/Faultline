@@ -73,6 +73,9 @@ Put credentials in environment variables, so that they stay out of your shell hi
 | Option | What it does |
 | :-- | :-- |
 | `--read-only` | Sends only GET and HEAD requests |
+| `--method POST,PUT` | Sends only these methods. `--exclude-method DELETE` sends all but these |
+| `--create-test-data` | Creates the records that a test needs, even if `--method` leaves POST out |
+| `--clean-up` | Deletes the records the scan made, even if `--method` leaves DELETE out |
 | `--include "POST /users*"` | Tests only matching endpoints. `--exclude` leaves them out |
 | `--param id=42` | Uses a real value for a parameter. `/users:id=42` applies to one path only |
 | `--other-id /orders:id=7` | Names another user's record, to test whether your login can open it |
@@ -80,6 +83,26 @@ Put credentials in environment variables, so that they stay out of your shell hi
 | `--fail-on medium` | Also exits with code 1 for medium findings |
 
 `faultline scan --help` lists all of them.
+
+### Choose what is sent, and tidy up after
+
+`--method` is strict: no other method leaves Faultline, not even to look up an ID. Changing or deleting needs a record to work on, so a scan of DELETE alone needs either `--param id=42` or permission to create records:
+
+```bash
+faultline scan openapi.yaml --base-url http://localhost:3000 --method DELETE --create-test-data
+```
+
+Only the valid create request is sent for this, and only to the endpoints the tests depend on.
+
+To test POST and leave nothing behind:
+
+```bash
+faultline scan openapi.yaml --base-url http://localhost:3000 --method POST --clean-up
+```
+
+Clean-up also runs if you stop the scan with Ctrl+C. It deletes the newest records first, and only records that this scan created: never ones it saw in a list or that you named with `--param`. The report names every record it could not remove, for example because the docs have no DELETE for it. Endpoints you leave out with `--exclude` are not used for either option.
+
+If your API answers a create request with a record that already existed, Faultline can mistake it for a new one. It notices when the same ID comes back twice, but use a test server all the same.
 
 ### In CI
 

@@ -6,15 +6,15 @@ import { createContext, looksLikeId, typeOf } from './generator/context.ts';
 import { generateCases } from './generator/index.ts';
 import { judge } from './judge/index.ts';
 import { expectedFor, explain } from './judge/explain.ts';
-import { isRead, pathMethods, skipReason, type Prepared } from './prepare.ts';
+import { allows, isRead, pathMethods, skipReason, type Prepared } from './prepare.ts';
 import { summarise } from './reporter/summary.ts';
 import { hasCredentials, secretsOf } from './runner/credentials.ts';
 import { buildRequest, send, type BuiltRequest } from './runner/http.ts';
 import { RateLimiter } from './runner/rate-limiter.ts';
 import { redactResponse, redactText } from './runner/redact.ts';
-import { ResourcePool } from './runner/resource-pool.ts';
+import { ResourcePool, shapeOf, type MadeRecord } from './runner/resource-pool.ts';
 import { fill } from './schema/sample.ts';
-import type { CaseResult, Endpoint, EndpointResult, Exchange, Finding, Outcome, ReceivedResponse, RequestPlan, ScanEvent, ScanOptions, ScanResult, SentRequest, TestCase } from './types.ts';
+import type { CaseResult, Endpoint, EndpointResult, Exchange, Finding, Outcome, Leftover, ReceivedResponse, RequestPlan, ScanEvent, ScanOptions, ScanResult, SentRequest, TestCase, TestData } from './types.ts';
 
 const EXCERPT = 4096;
 const FAILURES_BEFORE_CHECK = 3;
@@ -47,6 +47,12 @@ export class Scanner {
   /** Keeps values of separate scans apart: "f" and three random hex digits. */
   readonly #tag = `f${randomBytes(2).toString('hex').slice(1)}`;
   readonly #states: State[];
+  /** Endpoints that are only used to create records. */
+  readonly #setup: State[];
+  /** Creates that were accepted, or may have been, without showing which record they made. */
+  readonly #unclear = new Map<string, string>();
+  /** Clean-up goes on after a scan is cancelled. */
+  #cleaning = false;
   readonly #missing = new Map<string, boolean>();
   #counter = 0;
   /** Requests in a row that got no answer. */
@@ -61,11 +67,13 @@ export class Scanner {
     this.#options = options;
     this.#emit = emit;
     this.#signal = signal;
-    this.#sleep = sleep ?? ((ms) => delay(ms, undefined, signal ? { signal } : {}));
+    this.#sleep = sleep ?? ((ms) => delay(ms, undefined, signal && !this.#cleaning ? { signal } : {}));
     this.#limiter = new RateLimiter(options.rate);
     this.#pool = new ResourcePool(prepared.api.endpoints, options.params);
     this.#secrets = secretsOf(options.credentials);
-    this.#states = prepared.endpoints.map((endpoint) => ({ endpoint, reported: new Set<string>(), result: { endpoint, baseline: 'skipped', cases: [], omittedCases: 0 } }));
+    const toState = (endpoint: Endpoint): State => ({ endpoint, reported: new Set<string>(), result: { endpoint, baseline: 'skipped', cases: [], omittedCases: 0 } });
+    this.#states = prepared.endpoints.map(toState);
+    this.#setup = prepared.setup.map(toState);
   }
 
   async run(): Promise<ScanResult> {
@@ -74,7 +82,9 @@ export class Scanner {
     this.#emit({ type: 'started', endpoints: this.#states.map((s) => s.endpoint.id) });
     let stoppedEarly: string | undefined;
     const later: { state: State; cases: TestCase[] }[] = [];
+    const setup: TestData['setup'] = [];
     try {
+      for (const state of this.#setup) setup.push(await this.#createTestData(state));
       for (const state of this.#states) {
         const authCases = await this.#endpoint(state);
         if (authCases.length) later.push({ state, cases: authCases });
@@ -85,6 +95,8 @@ export class Scanner {
       if (!(error instanceof Stopped) && !this.#signal?.aborted) throw error;
       stoppedEarly = this.#signal?.aborted ? 'The scan was cancelled.' : (error as Error).message;
     }
+
+    const testData: TestData | undefined = this.#options.createTestData || this.#options.cleanUp ? { setup, ...(this.#options.cleanUp ? { cleanUp: await this.#cleanUp() } : {}) } : undefined;
 
     for (const { result } of this.#states) if (stoppedEarly && result.baseline === 'skipped' && !result.note) result.note = 'Not reached before the scan stopped.';
     const endpoints = this.#states.map((s) => s.result);
@@ -99,6 +111,7 @@ export class Scanner {
       notTested,
       ...(stoppedEarly ? { stoppedEarly } : {}),
       credentialsRefused: this.#credentialsRefused(),
+      ...(testData ? { testData } : {}),
       summary: summarise(endpoints),
     };
     this.#emit({ type: 'finished', result });
@@ -109,6 +122,68 @@ export class Scanner {
     if (!hasCredentials(this.#options.credentials)) return false;
     const answers = this.#states.filter((s) => s.endpoint.auth === 'required' || s.endpoint.auth === 'unknown').flatMap((s) => s.result.cases.filter((c) => c.generator === 'baseline' && c.response).map((c) => c.response!.status));
     return answers.length > 0 && answers.every((status) => status === 401 || status === 403);
+  }
+
+  /** Sends only the valid create request, so that later tests have a record. */
+  async #createTestData(state: State): Promise<TestData['setup'][number]> {
+    const { id } = state.endpoint;
+    const first = this.#baseline(state.endpoint, {});
+    if ('reason' in first) return { id, problem: first.reason };
+    const { testCase, exchange } = await this.#validRequest(state, first);
+    const status = exchange.response?.status ?? 0;
+    if (status < 200 || status >= 300) return { id, problem: status ? `It was refused with ${status}.` : 'It got no answer.' };
+    state.plan = testCase.request;
+    state.result.baseline = 'passed';
+    return { id };
+  }
+
+  /** Deletes what the scan made, newest first, so that a record goes before the ones it refers to. */
+  async #cleanUp(): Promise<NonNullable<TestData['cleanUp']>> {
+    this.#cleaning = true;
+    const left: Leftover[] = [];
+    let waiting: { record: MadeRecord; remover: Endpoint; what: string; why: string }[] = [];
+    for (const record of this.#pool.made()) {
+      const shape = `${record.collection}/{}`;
+      const known = this.#prepared.api.endpoints.filter((e) => shapeOf(e.path) === shape);
+      const remover = this.#prepared.removers.find((e) => shapeOf(e.path) === shape);
+      const what = record.values.reduce((path, value) => path.replace('{}', () => value), shape);
+      if (remover) waiting.push({ record, remover, what, why: '' });
+      else if (known.length) left.push({ what, why: known.some((e) => e.method === 'DELETE' && !e.unsupported) ? 'its DELETE endpoint was excluded from the scan' : 'the docs list no DELETE that Faultline can send for it' });
+      // The answer to a login or a calculation has an ID as well.
+      else this.#unclear.set(`POST ${this.#prepared.api.endpoints.find((e) => e.method === 'POST' && shapeOf(e.path) === record.collection)?.path ?? record.collection}`, 'it was accepted, and the docs show no way to remove what it may have made');
+    }
+    this.#emit({ type: 'cleaning', records: waiting.length });
+
+    let removed = 0;
+    let silent = 0;
+    // A second round, because a refusal may be about a record that is gone by then.
+    for (let round = 0; round < 2; round++) {
+      const failed: typeof waiting = [];
+      for (const item of waiting) {
+        if (silent >= FAILURES_BEFORE_CHECK) {
+          failed.push({ ...item, why: item.why || 'the API had stopped answering' });
+          continue;
+        }
+        const { status, why } = await this.#remove(item.remover, item.record);
+        silent = status || !why.startsWith('no answer') ? 0 : silent + 1;
+        // Deleting a parent often deletes what is in it. A 404 on the first try may also mean that the ID was not the right one.
+        const goneSince = status === 404 && round > 0 && !item.why.includes('404');
+        if ((status >= 200 && status < 300) || status === 410 || goneSince) removed++;
+        else failed.push({ ...item, why: status === 404 ? `${why}, so it is gone already or has another ID` : why });
+      }
+      waiting = failed;
+    }
+    left.push(...waiting.map(({ what, why }) => ({ what, why })), ...[...this.#unclear].map(([what, why]) => ({ what, why })));
+    return { removed, left };
+  }
+
+  async #remove(endpoint: Endpoint, { values }: MadeRecord): Promise<{ status: number; why: string }> {
+    const built = buildBaseline(endpoint, this.#prepared.registry);
+    if ('reason' in built) return { status: 0, why: `its DELETE could not be built. ${built.reason}` };
+    const names = [...endpoint.path.matchAll(/\{([^}]+)\}/g)].map(([, name]) => name!);
+    const plan = { ...built.plan, pathParams: Object.fromEntries(names.map((name, i) => [name, { value: values[i] ?? '' }])) };
+    const { response, error } = await this.#send(buildRequest(fill(plan, ++this.#counter, this.#tag), endpoint, this.#options.baseUrl, this.#options.credentials));
+    return response ? { status: response.status, why: `its DELETE was answered with ${response.status}` } : { status: 0, why: `no answer to its DELETE (${redactText(error?.message ?? 'unknown reason', this.#secrets)})` };
   }
 
   /** Scans one endpoint. Returns its auth cases, which run at the end of the scan. */
@@ -153,7 +228,7 @@ export class Scanner {
     const { cases, omitted } = generateCases(endpoint, testCase.request, { registry: this.#prepared.registry, pathMethods: pathMethods(this.#prepared, endpoint, this.#options), otherIds: this.#options.otherIds, maxCases: this.#options.maxCases });
     const dead = !status || status >= 500;
     const auth = dead ? [] : cases.filter((c) => c.generator === 'auth');
-    const now = dead || refused ? [] : cases.filter((c) => c.generator !== 'auth' && !(this.#options.readOnly && !isRead(c.request.method)));
+    const now = dead || refused ? [] : cases.filter((c) => c.generator !== 'auth' && allows(c.request.method, this.#options));
     result.omittedCases = dead || refused ? 0 : omitted;
     this.#emit({ type: 'endpoint', id: endpoint.id, plannedCases: 1 + now.length + auth.length });
     this.#record(state, outcome);
@@ -204,7 +279,7 @@ export class Scanner {
     if (endpoint.path.includes('{')) {
       const values = this.#pool.pathFor(endpoint, own);
       if (values) plan = { ...plan, pathParams: Object.fromEntries(Object.entries(values).map(([name, value]) => [name, { value, fromPool: true }])) };
-      else if (own) return { reason: 'Not sent: this scan made no record that it could safely use here. Pass the ID of a test record with --param.' };
+      else if (own) return { reason: `Not sent: this scan made no record that it could safely use here. ${this.#leavesOutCreate(endpoint) ? 'Let it make one with --create-test-data, or pass' : 'Pass'} the ID of a test record with --param.` };
       else guessedId = createContext(endpoint, plan, generatorOptions, () => {}).fields.some((f) => f.in === 'path' && (looksLikeId(f) || !(f.schema as Record<string, unknown>).enum));
     }
 
@@ -221,6 +296,12 @@ export class Scanner {
       plan = createContext(endpoint, plan, generatorOptions, () => {}).set(field, value);
     }
     return { plan, guessedId };
+  }
+
+  /** Whether the docs have a create request for this kind of record that the options left out. */
+  #leavesOutCreate(endpoint: Endpoint): boolean {
+    const collection = shapeOf(endpoint.path.slice(0, endpoint.path.lastIndexOf('/{')));
+    return !this.#options.createTestData && this.#prepared.api.endpoints.some((e) => e.method === 'POST' && shapeOf(e.path) === collection) && !this.#states.some((s) => s.endpoint.method === 'POST' && shapeOf(s.endpoint.path) === collection);
   }
 
   #isPresent(plan: RequestPlan, where: string, pointer: string, label: string): boolean {
@@ -355,7 +436,7 @@ export class Scanner {
   }
 
   #stopIfCancelled(): void {
-    if (this.#signal?.aborted) throw new Stopped('The scan was cancelled.');
+    if (this.#signal?.aborted && !this.#cleaning) throw new Stopped('The scan was cancelled.');
   }
 
   /** Points a request at a record that is safe to use and still exists, then sends it. */
@@ -368,7 +449,8 @@ export class Scanner {
     const status = exchange.response?.status ?? 0;
     if (plan.method === endpoint.method && status >= 200 && status < 300) {
       const values = Object.fromEntries(Object.entries(filled.pathParams).map(([name, { value }]) => [name, value]));
-      this.#pool.learn(endpoint, values, exchange.response!);
+      const learned = this.#pool.learn(endpoint, values, exchange.response!);
+      if (plan.method === 'POST' && !learned) this.#unclear.set(endpoint.id, 'it was accepted without an ID in the answer, so there is no way to remove what it may have made');
       if (plan.method === 'DELETE') this.#pool.forget(endpoint.path, values);
       if (plan.method === 'GET' && plan.credentials === 'valid') this.#lastGood ??= built.request;
     }
@@ -391,14 +473,15 @@ export class Scanner {
 
   /** Makes a new record with the collection's own create request. */
   async #replenish(endpoint: Endpoint, depth: number): Promise<Record<string, string> | undefined> {
-    const collection = endpoint.path.slice(0, endpoint.path.lastIndexOf('/{')).replace(/\{[^}]+\}/g, '{}');
-    const create = this.#states.find((s) => s.endpoint.method === 'POST' && s.endpoint.path.replace(/\{[^}]+\}/g, '{}') === collection && s.result.baseline === 'passed');
+    const collection = shapeOf(endpoint.path.slice(0, endpoint.path.lastIndexOf('/{')));
+    const create = [...this.#setup, ...this.#states].find((s) => s.endpoint.method === 'POST' && shapeOf(s.endpoint.path) === collection && s.result.baseline === 'passed');
     if (!create?.plan || depth > 2) return undefined;
     await this.#exchange(create.endpoint, create.plan, depth + 1);
     return this.#pool.pathFor(endpoint, true);
   }
 
   async #doesNotExist(endpoint: Endpoint, plan: RequestPlan): Promise<boolean> {
+    if (!allows('GET', this.#options)) return false;
     const probe: RequestPlan = { method: 'GET', path: plan.path, pathParams: plan.pathParams, query: [], headers: {}, credentials: 'valid' };
     const built = buildRequest(fill(probe, 0, this.#tag), endpoint, this.#options.baseUrl, this.#options.credentials);
     let missing = this.#missing.get(built.request.url);
@@ -410,10 +493,12 @@ export class Scanner {
   }
 
   async #send(built: BuiltRequest): Promise<Exchange> {
+    const signal = this.#cleaning ? undefined : this.#signal;
     for (let attempt = 0; ; attempt++) {
       this.#stopIfCancelled();
-      await this.#limiter.wait(this.#signal);
-      const exchange = await send(built.request, { timeoutMs: this.#options.timeoutMs, ...(built.padTo ? { padTo: built.padTo } : {}), ...(this.#signal ? { signal: this.#signal } : {}) });
+      await this.#limiter.wait(signal);
+      const exchange = await send(built.request, { timeoutMs: this.#options.timeoutMs, ...(built.padTo ? { padTo: built.padTo } : {}), ...(signal ? { signal } : {}) });
+      if (signal?.aborted && built.request.method === 'POST') this.#unclear.set(`POST ${new URL(built.request.url).pathname}`, 'the scan was cancelled before its answer was read, so it may have made a record');
       this.#stopIfCancelled();
       if (exchange.response?.status !== 429 || attempt === 2) return exchange;
       const asked = exchange.response.headers['retry-after'];

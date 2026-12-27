@@ -1,5 +1,5 @@
 import type { ScanResult } from '../types.ts';
-import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, tested, unclear, verdict, when } from './common.ts';
+import { byWeight, count, duration, endpointLine, failing, labelOf, MEANINGS, NOTICE, requestText, responseText, skipped, testDataLines, tested, unclear, verdict, when } from './common.ts';
 
 /** Text from the API or its docs, made harmless outside a code block. */
 const inline = (text: string): string => text.replace(/\s+/g, ' ').replace(/[\\`*_[\]<>|#~]/g, '\\$&');
@@ -53,6 +53,7 @@ export function toMarkdown(result: ScanResult): string {
   const section = (title: string, items: string[]) => (items.length ? [`## ${title}`, '', ...items.map((item) => `- ${item}`), ''] : []);
   lines.push(
     ...section('Skipped endpoints', skipped(result).map((e) => `${inline(e.endpoint.id)}: ${inline(e.note ?? '')}`)),
+    ...section('Test data', testDataLines(result).map(inline)),
     ...section('Not tested', result.notTested.map(inline)),
     ...section('Notes about the docs', api.warnings.map(inline)),
     ...section('How to read this report', MEANINGS.map(([label, meaning]) => `**${label}.** ${meaning}`)),
