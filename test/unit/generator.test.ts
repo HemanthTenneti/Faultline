@@ -189,6 +189,9 @@ describe('generators', () => {
     expect(show(from(e, 'auth'))).toEqual([['no credentials', 'unauthorized'], ['expired or invalid credentials', 'unauthorized']]);
     const other = from(e, 'auth', { otherIds: { '/orders:id': '77' } })[2]!;
     expect([other.name, other.expect, other.request.pathParams.id!.value]).toEqual(["id: another user's record", 'forbidden', '77']);
+    // The number checks try 2 as well, just above the minimum. That must not swallow the access check.
+    const limited = { ...e, params: [param('id', 'path', { type: 'integer', minimum: 1 })] };
+    for (const id of ['1', '2']) expect(from(limited, 'auth', { otherIds: { id } }).map((c) => c.expect)).toContain('forbidden');
     expect(from(e, 'auth', { otherIds: { '/users:id': '77' } })).toHaveLength(2);
     expect(from({ ...e, id: 'DELETE /orders/{id}', method: 'DELETE' }, 'auth', { otherIds: { id: '77' } })).toHaveLength(2);
     expect(from({ ...e, auth: 'optional' }, 'auth')).toEqual([]);

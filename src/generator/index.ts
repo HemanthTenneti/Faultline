@@ -42,6 +42,8 @@ export function generateCases(endpoint: Endpoint, baseline: RequestPlan, options
   const queues = GENERATORS.map((generator) => ({
     generator,
     drafts: [...generator.generate(context)].filter((draft) => {
+      // The same request asks another question here: whose record is it?
+      if (draft.expect === 'forbidden') return true;
       const key = JSON.stringify(draft.request);
       return !seen.has(key) && seen.add(key);
     }),
