@@ -102,6 +102,8 @@ export interface TestCase extends CaseDraft {
   id: string;
   generator: string;
   expect: Expectation;
+  /** What the documentation says is wrong with the request, for a "reject" case. */
+  violation?: string;
 }
 
 export interface SentRequest {
