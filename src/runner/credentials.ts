@@ -9,6 +9,8 @@ export interface Credential {
   secret: boolean;
 }
 
+/** Makes text from the docs harmless between double quotes in a shell command. */
+export const inDoubleQuotes = (text: string): string => text.replace(/[\\"`$]/g, '\\$&');
 const base64url = (value: string) => Buffer.from(value).toString('base64url');
 /** Looks like a real token whose time ran out on 9 September 2001. */
 const EXPIRED_JWT = [base64url('{"alg":"HS256","typ":"JWT"}'), base64url('{"sub":"faultline","iat":999996400,"exp":1000000000}'), base64url('faultline-invalid-signature')].join('.');
@@ -37,7 +39,7 @@ export function credentialsFor(endpoint: Endpoint, supplied: Credentials, mode: 
     } else if (scheme.type === 'apiKey') {
       const shell = secret ? '$FAULTLINE_API_KEY' : values.apiKey!;
       if (values.apiKeyHeader) result.push({ in: 'header', name: values.apiKeyHeader, value: values.apiKey!, shell, secret });
-      else if (scheme.in === 'cookie') result.push({ in: 'header', name: 'cookie', value: `${scheme.name}=${values.apiKey}`, shell: `${scheme.name}=${shell}`, secret });
+      else if (scheme.in === 'cookie') result.push({ in: 'header', name: 'cookie', value: `${scheme.name}=${values.apiKey}`, shell: `${inDoubleQuotes(scheme.name)}=${shell}`, secret });
       else result.push({ in: scheme.in, name: scheme.name, value: values.apiKey!, shell, secret });
     }
   }

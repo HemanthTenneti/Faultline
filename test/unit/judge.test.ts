@@ -145,6 +145,12 @@ describe('leaks', () => {
     'ERROR: syntax error at or near "x"', 'You have an error in your SQL syntax', 'SQLITE_CONSTRAINT: UNIQUE', "Unclosed quotation mark after the character string ''", 'ORA-00933: SQL command', 'E11000 duplicate key error', 'duplicate key value violates unique constraint "u"',
   ])('database error: %s', (body) => expect(findLeaks(body, '')[0]?.type).toBe('database'));
 
+  test.each([['letters', 'a'.repeat(1_000_000)], ['"at"', 'at '.repeat(300_000)], ['warnings', 'Warning: in '.repeat(80_000)], ['calls', 'at a('.repeat(150_000)], ['capitals', `ER_${'A'.repeat(900_000)}a`]])('a long answer full of %s is searched quickly', (_name, text) => {
+    const start = performance.now();
+    expect(findLeaks(text, '')).toEqual([]);
+    expect(performance.now() - start).toBeLessThan(1500);
+  });
+
   test('ordinary answers are not leaks', () => {
     for (const body of ['{"path":"/Users/42"}', '{"url":"https://x.test/app/home"}', '{"error":"email is required"}', '{"error":"Invalid date at position 4"}', '{"next":"/app/settings"}']) expect(findLeaks(body, ''), body).toEqual([]);
   });

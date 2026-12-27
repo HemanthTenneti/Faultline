@@ -69,6 +69,11 @@ describe('spec versions', () => {
     expect(target.required).toEqual(['name']);
   });
 
+  test('reads a reference that holds a plain "%"', async () => {
+    const text = JSON.stringify({ openapi: '3.0.0', info: { title: 'x', version: '1' }, paths: { '/a': { get: { parameters: [{ $ref: '#/components/parameters/50%' }], responses: {} } } }, components: { parameters: { '50%': { name: 'q', in: 'query', schema: { type: 'string' } } } } });
+    expect(endpoint(await loadApi({ name: 'x.json', text }), 'GET /a').params).toMatchObject([{ name: 'q' }]);
+  });
+
   test('accepts an unquoted version number', async () => {
     const api = await loadApi({ name: 's.yaml', text: 'swagger: 2.0\ninfo: {title: T, version: 1}\npaths: {/a: {get: {responses: {200: {description: ok}}}}}' });
     expect(api.endpoints.map((e) => e.id)).toEqual(['GET /a']);
@@ -238,6 +243,24 @@ describe('layouts seen on real sites', () => {
   test('a response example does not become the request example', () => {
     const { endpoints } = extractFromHtml('<h2>POST /cats</h2><h3>Body</h3><table><tr><th>Name</th><th>Type</th></tr><tr><td>name</td><td>string</td></tr></table><pre>{"id": 1, "status": "ok"}</pre>', 'https://x.test');
     expect(endpoints[0]!.body?.example).toBeUndefined();
+  });
+
+  test('nested fields become objects and lists, whichever row comes first', () => {
+    const row = (name: string, type: string, required: string) => `<tr><td>${name}</td><td>${type}</td><td>${required}</td></tr>`;
+    const rows = [row('address.city', 'string', 'yes'), row('address', 'object', 'yes'), row('tags[].name', 'string', 'yes'), row('items', 'array', 'no'), row('items.sku', 'string', 'no'), row('codes[]', 'integer', 'no'), row('constructor.x', 'string', 'no')];
+    const api = extractFromHtml(`<h2>POST /users</h2><table><tr><th>Name</th><th>Type</th><th>Required</th></tr>${rows.join('')}</table>`, 'http://x');
+    const text = { type: 'string' };
+    expect(endpoint(api, 'POST /users').body!.schema).toEqual({
+      type: 'object',
+      required: ['address'],
+      properties: {
+        address: { type: 'object', required: ['city'], properties: { city: text } },
+        tags: { type: 'array', items: { type: 'object', required: ['name'], properties: { name: text } } },
+        items: { type: 'array', items: { type: 'object', properties: { sku: text } } },
+        codes: { type: 'array', items: { type: 'integer' } },
+        constructor: { type: 'object', properties: { x: text } },
+      },
+    });
   });
 
   test('real IDs in example paths become parameters', () => {

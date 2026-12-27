@@ -140,7 +140,7 @@ export class Scanner {
         result.note = hasCredentials(this.#options.credentials) ? `The supplied credentials were refused (${status}), so only access was tested.` : `This endpoint needs credentials (it answered ${status}), so only access was tested. Supply them to test the rest.`;
         if (!hasCredentials(this.#options.credentials)) this.#withdraw(outcome, 'baseline-failed', result.note);
       } else if (status >= 300 && status < 400) {
-        result.note = `The valid request was redirected to ${exchange.response!.headers.location ?? 'another address'}. Check the base URL.`;
+        result.note = `The valid request was redirected to ${redactText(exchange.response!.headers.location ?? 'another address', this.#secrets)}. Check the base URL.`;
       } else if (status >= 500) {
         result.note = 'The valid request itself crashes, so nothing else was tried.';
       } else if (!status) {
@@ -173,7 +173,9 @@ export class Scanner {
   async #validRequest(state: State, first: { plan: RequestPlan; guessedId: boolean }): Promise<{ testCase: TestCase; outcome: CaseResult; exchange: Exchange; guessedId: boolean }> {
     const attempt = async (built: { plan: RequestPlan; guessedId: boolean }) => {
       const testCase: TestCase = { id: `${state.endpoint.id} baseline`, name: 'valid request', generator: 'baseline', expect: 'accept', request: built.plan };
-      return { testCase, guessedId: built.guessedId, ...(await this.#perform(state, testCase)) };
+      // Only what the kept attempt showed counts as reported.
+      const reported = (state.reported = new Set<string>());
+      return { testCase, guessedId: built.guessedId, reported, ...(await this.#perform(state, testCase)) };
     };
     let best = await attempt(first);
     for (const options of [{ requiredOnly: true }, { documented: true }]) {
@@ -184,6 +186,7 @@ export class Scanner {
       const status = next.exchange.response?.status ?? 0;
       if (status >= 200 && status < 300) best = next;
     }
+    state.reported = best.reported;
     return best;
   }
 

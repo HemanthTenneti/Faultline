@@ -50,6 +50,9 @@ export function firstSettings(api: Inspected, sample?: Sample): Settings {
   };
 }
 
+/** Consent to test a production address holds for that address only. */
+export const withChange = <K extends keyof Settings>(settings: Settings, key: K, value: Settings[K]): Settings => ({ ...settings, ...(key === 'baseUrl' ? { confirmed: false } : {}), [key]: value });
+
 export type Problems = Partial<Record<keyof Settings, string>>;
 
 function pairs(text: string): Record<string, string> | undefined {

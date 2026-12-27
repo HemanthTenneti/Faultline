@@ -146,6 +146,31 @@ function schemaOf(row: Row): Schema {
   return schema;
 }
 
+type Json = Record<string, unknown>;
+
+/** Adds "address.city" or "tags[].name" to an object schema. The row of the parent may come before or after. */
+function addField(object: Json, [part = '', ...rest]: string[], schema: Json, required: boolean): void {
+  const name = part.replace(/\[[^\]]*\]$/, '') || part;
+  const isList = name !== part;
+  const properties = (object.properties ??= {}) as Record<string, Json>;
+  const old = Object.hasOwn(properties, name) ? properties[name]! : {};
+  if (rest.length) {
+    const list = isList || old.type === 'array';
+    const field: Json = list ? { ...old, type: 'array' } : { ...old, type: 'object' };
+    const target: Json = list ? { ...(old.items as Json | undefined), type: 'object' } : field;
+    if (list) field.items = target;
+    addField(target, rest, schema, required);
+    properties[name] = field;
+    return;
+  }
+  const inside = old.properties ? { type: 'object', properties: old.properties, ...(old.required ? { required: old.required } : {}) } : undefined;
+  if (isList) properties[name] = { ...old, type: 'array', items: { ...schema, ...(old.items as Json | undefined) } };
+  else if (old.items || (inside && schema.type === 'array')) properties[name] = { ...schema, type: 'array', items: old.items ?? inside };
+  else properties[name] = { ...schema, ...inside };
+  const needed = (object.required ?? []) as string[];
+  if (required && !isList && !needed.includes(name)) object.required = [...needed, name];
+}
+
 function readTable(table: HTMLElement, onCaption: (text: string) => void): Row[] {
   const caption = table.querySelector('caption');
   if (caption) onCaption(clean(caption.text));
@@ -345,9 +370,7 @@ class Collector {
         continue;
       }
       endpoint.body ??= { required: false, mediaType: 'application/json', schema: { type: 'object', required: [], properties: {} } };
-      const body = endpoint.body.schema as { required?: string[]; properties: Record<string, Schema> };
-      body.properties[row.name] = schema;
-      if (row.required && !body.required?.includes(row.name)) (body.required ??= []).push(row.name);
+      addField(endpoint.body.schema as Json, row.name.split('.'), schema as Json, row.required);
       if (row.required) endpoint.body.required = true;
     }
   }

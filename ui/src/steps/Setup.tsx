@@ -2,7 +2,7 @@ import { memo, useCallback, useDeferredValue, useMemo, useRef, useState, type Fo
 import type { DocsInput, ScanOptions } from '../../../src/types.ts';
 import { plan } from '../api.ts';
 import { Problem } from '../Problem.tsx';
-import { documentedServer, isProduction, toOptions, type Problems, type Settings } from '../settings.ts';
+import { documentedServer, isProduction, toOptions, withChange, type Problems, type Settings } from '../settings.ts';
 import type { Inspected, Planned } from '../types.ts';
 
 interface Props {
@@ -26,7 +26,7 @@ export function SetupStep({ docs, api, isSample, settings, onChange, failure, on
   const form = useRef<HTMLFormElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) => {
-    onChange({ ...settings, [key]: value });
+    onChange(withChange(settings, key, value));
     if (problems[key]) setProblems({ ...problems, [key]: undefined });
   };
 

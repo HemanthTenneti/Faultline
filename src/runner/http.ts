@@ -1,10 +1,12 @@
 import { Agent, request as httpRequest } from 'undici';
 import type { Credentials, Endpoint, Exchange, RequestPlan, SentRequest } from '../types.ts';
 import { formEntries } from '../schema/wire.ts';
-import { credentialsFor, secretsOf } from './credentials.ts';
+import { credentialsFor, inDoubleQuotes, secretsOf } from './credentials.ts';
 import { redactText } from './redact.ts';
 
 const MAX_BODY = 1024 * 1024;
+/** The longest time a timer can hold, about 24 days. */
+const MAX_TIMEOUT = 2 ** 31 - 1;
 // A new connection for each request: reusing one that the server is about to close looks like a dropped request.
 const agent = new Agent({ pipelining: 0 });
 
@@ -19,6 +21,8 @@ export interface BuiltRequest {
 
 const encode = (text: string) => encodeURIComponent(text);
 const quote = (text: string) => `'${text.replace(/'/g, "'\\''")}'`;
+/** Stands for a secret until the rest of the address is escaped. */
+const MARK = '\0';
 /** Long runs of one character come from Faultline's size tests. */
 const RUN = /([^'\\])\1{999,}/g;
 
@@ -52,9 +56,9 @@ export function buildRequest(plan: RequestPlan, endpoint: Endpoint, baseUrl: str
   const shownBody = body === undefined ? undefined : hide(body.replace(RUN, (run, char: string) => `${char.repeat(20)}… [${run.length.toLocaleString('en-US')} characters]`)) + (padTo ? `… [spaces up to ${padTo.toLocaleString('en-US')} bytes]` : '');
 
   // In double quotes, so that the shell fills in the variable.
-  const secretHeaders = identity.filter((c) => c.in === 'header' && c.secret).map((c) => `-H "${c.name}: ${c.shell}"`);
+  const secretHeaders = identity.filter((c) => c.in === 'header' && c.secret).map((c) => `-H "${inDoubleQuotes(c.name)}: ${c.shell}"`);
   const plainHeaders = Object.entries(headers).filter(([name]) => name !== 'user-agent').concat(identity.filter((c) => c.in === 'header' && !c.secret).map((c) => [c.name, c.value]));
-  const address = keys.some((c) => c.secret) ? `"${url((c) => (c.secret ? c.shell : encode(c.value))).replace(/["`]/g, '\\$&')}"` : quote(url((c) => encode(c.value)));
+  const address = keys.some((c) => c.secret) ? `"${inDoubleQuotes(url((c) => (c.secret ? MARK : encode(c.value)))).replaceAll(MARK, () => keys.find((c) => c.secret)!.shell)}"` : quote(url((c) => encode(c.value)));
   const data = body === undefined ? [] : padTo ? ['--data-binary @-'] : [`--data-raw ${quote(hide(body)).replace(RUN, (run, char: string) => `'"$(head -c ${run.length} /dev/zero | tr '\\0' '${char}')"'`)}`];
   const command = [`curl -i${plan.method === 'GET' ? '' : plan.method === 'HEAD' ? ' --head' : ` -X ${plan.method}`} ${address}`, ...plainHeaders.map(([name, value]) => `-H ${quote(`${name}: ${hide(value!)}`)}`), ...secretHeaders, ...data].join(' \\\n  ');
   const curl = padTo && body !== undefined ? `(printf %s ${quote(hide(body))}; head -c ${padTo - Buffer.byteLength(body)} /dev/zero | tr '\\0' ' ') | ${command}` : command;
@@ -76,7 +80,7 @@ export interface SendOptions {
 
 /** Sends one request. HTTP and network errors are returned, never thrown. Redirects are not followed. */
 export async function send(request: SentRequest, { timeoutMs, padTo, signal }: SendOptions): Promise<Exchange> {
-  const timeout = AbortSignal.timeout(timeoutMs);
+  const timeout = AbortSignal.timeout(Math.min(MAX_TIMEOUT, Math.max(1, Math.round(timeoutMs))));
   const started = performance.now();
   try {
     const body = request.body === undefined ? undefined : padTo ? request.body + ' '.repeat(Math.max(0, padTo - Buffer.byteLength(request.body))) : request.body;

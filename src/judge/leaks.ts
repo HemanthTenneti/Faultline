@@ -3,17 +3,18 @@ export interface Leak {
   evidence: string;
 }
 
+// Repeats have limits, or a long answer would take minutes to search.
 const STACK = [
-  /\bat (?:async )?[\w.<>$[\] ]*\(?(?:file:\/\/|node:|\/|[A-Z]:\\)[^()\n"]*:\d+:\d+\)?/, // Node
+  /\bat (?:async )?[\w.<>$[\] ]{0,200}\(?(?:file:\/\/|node:|\/|[A-Z]:\\)[^()\n"]{0,500}:\d+:\d+\)?/, // Node
   /Traceback \(most recent call last\)/,
   /File "[^"\n]+", line \d+/,
   /\bat [\w.$<>]+\([\w$]+\.(?:java|kt|scala|groovy):\d+\)/,
   /Exception in thread "/,
-  /\bat [\w.<>`[\],]+\([^)\n]*\) in [^\n]+:line \d+/, // .NET
-  /(?:Fatal error|Parse error|Warning|Notice)(?:<\/b>)?: [^\n]+ in [^\n]+\.php/,
+  /\bat [\w.<>`[\],]{1,300}\([^)\n]{0,500}\) in [^\n]{1,500}:line \d+/, // .NET
+  /(?:Fatal error|Parse error|Warning|Notice)(?:<\/b>)?: [^\n]{1,500} in (?:<b>)?[^\s<]{1,300}\.php/,
   /Stack trace:\s*#0/,
   /goroutine \d+ \[\w+/,
-  /[\w/.-]+\.rb:\d+:in [`']/,
+  /(?<![\w/.-])[\w/.-]{1,300}\.rb:\d+:in [`']/,
 ];
 const DATABASE = [
   /syntax error at or near/i,
@@ -21,7 +22,7 @@ const DATABASE = [
   /invalid input syntax for/i,
   /\bPG::\w+/,
   /error in your SQL syntax/i,
-  /\bER_[A-Z]{3,}[A-Z_]*\b/,
+  /\bER_[A-Z]{3}[A-Z_]*\b/,
   /\bSQLITE_[A-Z]+\b/,
   /near "[^"\n]*": syntax error/i,
   /unrecognized token: "/i,

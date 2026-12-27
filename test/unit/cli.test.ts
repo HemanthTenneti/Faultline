@@ -123,3 +123,11 @@ test('ui starts the interface, opens its address and stops on Ctrl+C', async () 
   expect(await code).toBe(0);
   await expect(fetch(opened[0]!)).rejects.toThrow();
 });
+
+test('text from the docs cannot send control codes to the terminal', async () => {
+  writeFileSync(join(dir, 'odd.json'), JSON.stringify({ openapi: '3.1.0', info: { title: 'Evil\u001b[2J\u009b1A\r', version: '1' }, paths: { '/a\u001b[1m': { get: { summary: 'x\u0007', responses: {} } } } }));
+  const url = await serve();
+  const all = [await cli(['routes', join(dir, 'odd.json')]), await cli(['scan', join(dir, 'odd.json'), '--base-url', url, '--dry-run']), await cli(['scan', join(dir, 'odd.json'), '--base-url', url, '--rate', '1000'])];
+  for (const { out, err } of all) expect(out + err).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/);
+  expect(all[0]!.out).toContain('Evil');
+});

@@ -17,6 +17,14 @@ const plain = (name: string): string => name.toLowerCase().replace(/[_-]/g, '');
 const singular = (word: string): string => word.replace(/ies$/, 'y').replace(/(s|x|ch|sh)es$/, '$1').replace(/([^s])s$/, '$1');
 const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+function decoded(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
 /** Remembers the IDs of real records, so that later requests can use them. */
 export class ResourcePool {
   readonly #params: Record<string, string>;
@@ -64,7 +72,7 @@ export class ResourcePool {
     else if (list && !created) ids = list.slice(0, 20).map((item) => this.#idOf(item, collection));
     else ids = [own ?? inside.map((v) => this.#idOf(v, collection)).find((id) => id !== undefined)];
     const location = response.headers.location?.split(/[?#]/)[0]?.split('/').filter(Boolean).pop();
-    if (created && ids[0] === undefined && location) ids = [decodeURIComponent(location)];
+    if (created && ids[0] === undefined && location) ids = [decoded(location)];
 
     const records = this.#records.get(collection) ?? [];
     const parents = paramsOf(endpoint.path).map((name) => pathValues[name] ?? '');
@@ -92,10 +100,11 @@ export class ResourcePool {
 
   /** Stops using a record that was deleted. */
   forget(path: string, values: Record<string, string>): void {
-    const last = paramsOf(path).pop();
+    const names = paramsOf(path);
+    const last = names.pop();
     if (last === undefined) return;
     const records = this.#records.get(shapeOf(path.slice(0, path.indexOf(`/{${last}}`)))) ?? [];
-    const at = records.findIndex((r) => String(r.id) === values[last]);
+    const at = records.findIndex((r) => String(r.id) === values[last] && names.every((name, i) => r.parents[i] === values[name]));
     if (at >= 0) records.splice(at, 1);
   }
 

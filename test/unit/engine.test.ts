@@ -325,3 +325,36 @@ test('a dry run lists every request and sends none', async () => {
   expect(planned.endpoints.every((e) => e.cases.length > (e.id === 'GET /users' ? 0 : 1))).toBe(true);
   expect(JSON.stringify(planned)).not.toContain('top-secret');
 });
+
+describe('logins and addresses', () => {
+  const secured = (name: string, where = 'header') =>
+    spec({ '/a': { get: { parameters: [{ name, in: where, required: true, schema: { type: 'string' } }], responses: { 200: { description: 'ok' }, 401: { description: 'no' } } } } }, { security: [{ k: [] }], components: { securitySchemes: { k: { type: 'apiKey', in: where, name: where === 'header' ? 'X-API-Key' : 'key' } } } });
+
+  test.each([['X-API-Key', 'header'], ['x-api-key', 'header'], ['key', 'query']])('a key that is also listed as the parameter %s in the %s is sent once, and only as a login', async (name, where) => {
+    const seen: string[] = [];
+    const { baseUrl } = await api(({ query }) => [query === 'key=realkey' || seen.at(-1) === 'realkey' ? 200 : 401, {}]);
+    server!.prependListener('request', (req) => void seen.push(String(req.headers['x-api-key'])));
+    const result = await run(secured(name, where), baseUrl, { credentials: { apiKey: 'realkey' } });
+    expect([of(result, 'GET /a').baseline, kinds(result)]).toEqual(['passed', []]);
+  });
+
+  test('a key in a redirect does not reach the report', async () => {
+    const { baseUrl } = await api(({ query }) => [301, undefined, { location: `https://x.test/a?${query}` }]);
+    const result = await run(secured('key', 'query'), baseUrl, { credentials: { apiKey: 'realkey' } });
+    expect(of(result, 'GET /a').note).toContain('https://x.test/a?key=***');
+    expect(JSON.stringify(result)).not.toContain('realkey');
+  });
+
+  test('a base URL with a password is refused, without repeating it', async () => {
+    const error = await run(spec({ '/a': { get: { responses: ok } } }), 'http://admin:hunter22@localhost:1').catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(UsageError);
+    expect(JSON.stringify(error) + (error as Error).message).not.toContain('hunter22');
+  });
+});
+
+test('a status seen only in a discarded first try is still reported later', async () => {
+  const { baseUrl } = await api(({ json }) => (json && typeof json.name === 'string' && json.nick === undefined ? [201, {}] : [400, {}]));
+  const result = await run(spec({ '/a': { post: { requestBody: body({ name: { type: 'string' }, nick: { type: 'string' } }, ['name']), responses: { 201: { description: 'made' } } } } }), baseUrl);
+  expect(of(result, 'POST /a').baseline).toBe('passed');
+  expect(kinds(result)).toContain('POST /a undocumented-status confirmed');
+});

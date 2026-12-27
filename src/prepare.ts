@@ -1,7 +1,8 @@
 import { collectionOf } from './generator/context.ts';
 import { loadApi } from './loader/index.ts';
 import { SchemaRegistry } from './schema/registry.ts';
-import type { ApiModel, Endpoint, Method, ScanOptions } from './types.ts';
+import { credentialsFor } from './runner/credentials.ts';
+import type { ApiModel, Credentials, Endpoint, Method, ScanOptions } from './types.ts';
 
 /** The scan was asked for in a way that cannot work. */
 export class UsageError extends Error {
@@ -64,6 +65,14 @@ export const matchesPattern = (pattern: string, endpoint: Endpoint): boolean => 
   return regex.test(endpoint.id) || regex.test(endpoint.path);
 };
 
+/** Docs often list an API key as an ordinary parameter too. The login already sends it, so it is not input to test. */
+function withoutLoginParams(endpoint: Endpoint, credentials: Credentials): Endpoint {
+  const documented = endpoint.security.flat().flatMap((s) => (s.type === 'apiKey' && s.in !== 'cookie' ? [{ in: s.in, name: s.name }] : []));
+  const login = [...credentialsFor(endpoint, credentials, 'valid'), ...documented];
+  const isLogin = (param: Endpoint['params'][number]) => login.some((c) => c.in === param.in && (c.in === 'header' ? c.name.toLowerCase() === param.name.toLowerCase() : c.name === param.name));
+  return endpoint.params.some(isLogin) ? { ...endpoint, params: endpoint.params.filter((p) => !isLogin(p)) } : endpoint;
+}
+
 function checkBaseUrl(baseUrl: string): URL {
   const suggestion = 'Pass the address of the API to test, for example --base-url http://localhost:3000';
   if (!baseUrl) throw new UsageError('No base URL was given, so there is nothing to test.', suggestion);
@@ -75,6 +84,7 @@ function checkBaseUrl(baseUrl: string): URL {
   }
   if (!url || !['http:', 'https:'].includes(url.protocol)) throw new UsageError(`"${baseUrl}" is not a web address that starts with http:// or https://.`, suggestion);
   if (url.search || url.hash) throw new UsageError('The base URL must not contain "?" or "#".', suggestion);
+  if (url.username || url.password) throw new UsageError('The base URL must not contain a user name or password, because it is shown in the reports.', 'Leave them out of the address and pass them with --basic or FAULTLINE_BASIC, or under "Login" in the browser.');
   return url;
 }
 
@@ -121,5 +131,5 @@ export async function prepare(options: ScanOptions): Promise<Prepared> {
   if (!Object.keys(options.otherIds).length && chosen.some((e) => e.method === 'GET' && e.auth === 'required' && e.path.includes('{'))) {
     notTested.push("Whether one user can read another user's records. To test it, pass the ID of a record that the credentials should not reach, with --other-id.");
   }
-  return { api, registry: new SchemaRegistry(api.document), endpoints: scanOrder(chosen), notTested };
+  return { api, registry: new SchemaRegistry(api.document), endpoints: scanOrder(chosen.map((e) => withoutLoginParams(e, options.credentials))), notTested };
 }

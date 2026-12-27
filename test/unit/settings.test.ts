@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import type { Inspected } from '../../ui/src/types.ts';
-import { documentedServer, firstSettings, toOptions, type Settings } from '../../ui/src/settings.ts';
+import { documentedServer, firstSettings, toOptions, withChange, type Settings } from '../../ui/src/settings.ts';
 
 const api: Inspected = { title: 'T', version: '1', source: { kind: 'openapi', location: 'https://docs.x.test/openapi.json', foundBy: '' }, servers: ['/v1'], warnings: [], endpoints: [{ id: 'GET /a', auth: 'none', certainty: 'spec' }, { id: 'POST /b', auth: 'none', certainty: 'spec', unsupported: 'Files.' }] };
 const read = (change: Partial<Settings>) => toOptions({ ...firstSettings(api), ...change }, 'https://x', api);
@@ -26,6 +26,12 @@ describe('settings form', () => {
   ] as [Partial<Settings>, string][])('%j is explained at the field', (change, field) => {
     const result = read(change);
     expect('problems' in result && Object.keys(result.problems)).toEqual([field]);
+  });
+
+  test('accepting one production address does not accept the next', () => {
+    const accepted = { ...firstSettings(api), baseUrl: 'https://api.mine.com', confirmed: true };
+    expect(withChange(accepted, 'baseUrl', 'https://api.other.com')).toMatchObject({ baseUrl: 'https://api.other.com', confirmed: false });
+    expect(withChange(accepted, 'rate', '2')).toMatchObject({ rate: '2', confirmed: true });
   });
 
   test('credentials of another kind are not sent', () => expect(read({ bearer: 'left-over' })).toMatchObject({ options: { credentials: {} } }));

@@ -106,6 +106,21 @@ describe('requests', () => {
     expect(curl).toContain(`--data-raw '{"a":"it'\\''s $HOME"}'`);
   });
 
+  test('curl commands never let text from the docs run in a shell', () => {
+    const key = (where: 'query' | 'header' | 'cookie', name: string): SecurityScheme[][] => [[{ type: 'apiKey', in: where, name }]];
+    const path = '/a$(id)`id`"\\';
+    const curl = (security: SecurityScheme[][]) => buildRequest(plan({ path }), endpoint(`GET ${path}`, security), 'http://x', { apiKey: 's3cret' }).curl;
+    expect(curl(key('query', 'k'))).toContain('"http://x/a\\$(id)\\`id\\`\\"\\\\?k=$FAULTLINE_API_KEY"');
+    expect(curl(key('header', 'X$(id)'))).toContain('-H "X\\$(id): $FAULTLINE_API_KEY"');
+    expect(curl(key('cookie', 's$(id)'))).toContain('-H "cookie: s\\$(id)=$FAULTLINE_API_KEY"');
+  });
+
+  test.each([0.5, 1004.9999999999999, 5_000_000_000])('a timeout of %d ms works', async (timeoutMs) => {
+    const url = await serve((_req, res) => void res.end('ok'));
+    const { response, error } = await send({ method: 'GET', url, headers: {} }, { timeoutMs });
+    expect(response?.status ?? error?.kind).toBe(timeoutMs < 1 && error ? 'timeout' : 200);
+  });
+
   test('redirects are reported, not followed', async () => {
     const seen: string[] = [];
     const url = await serve((req, res) => void (seen.push(req.url!), res.writeHead(302, { location: '/other' }).end()));
@@ -139,6 +154,20 @@ describe('redaction', () => {
     const response = redactResponse({ status: 200, headers: { 'set-cookie': 'sid=9', 'content-type': 'application/json' }, body: '{"accessToken": "x\\"y", "name":"Ada","user_password":"p", "secret": 5}', truncated: false, durationMs: 1 }, secrets);
     expect(response.headers).toEqual({ 'set-cookie': '***', 'content-type': 'application/json' });
     expect(JSON.parse(response.body)).toEqual({ accessToken: '***', name: 'Ada', user_password: '***', secret: '***' });
+  });
+
+  test('hides everything below a secret name, and leaves the rest', () => {
+    const body = (text: string) => redactResponse({ status: 200, headers: {}, body: text, truncated: false, durationMs: 1 }, []).body;
+    expect(JSON.parse(body('{"tokens":["abcd1234"],"list":[{"secret":{"value":"hunter22","on":true}}],"name":"Ada"}'))).toEqual({ tokens: ['***'], list: [{ secret: { value: '***', on: true } }], name: 'Ada' });
+    expect(body('{"token": "x", "cut": "o')).toBe('{"token": "***", "cut": "o');
+    expect(body('{ "name": "Ada" }')).toBe('{ "name": "Ada" }');
+    expect(() => body(`${'['.repeat(400_000)}${']'.repeat(400_000)}`)).not.toThrow();
+  });
+
+  test('stays fast on a long text full of quotes', () => {
+    const start = performance.now();
+    redactResponse({ status: 200, headers: {}, body: JSON.stringify(['"'.repeat(60_000)]), truncated: false, durationMs: 1 }, []);
+    expect(performance.now() - start).toBeLessThan(1000);
   });
 
   test('very short secrets do not blank out ordinary text', () => {
@@ -185,6 +214,19 @@ describe('resource pool', () => {
     const first = idFor(p, 'DELETE /users/{userId}', true)!;
     p.forget('/users/{userId}', first);
     expect(idFor(p, 'DELETE /users/{userId}', true)).toEqual({ userId: '2' });
+  });
+
+  test('deleting a nested record leaves the one with the same ID under another parent', () => {
+    const p = pool();
+    for (const userId of ['1', '2']) p.learn(byId('POST /users/{userId}/orders'), { userId }, answer({ id: 5 }));
+    p.forget('/users/{userId}/orders/{id}', { userId: '2', id: '5' });
+    expect(idFor(p, 'GET /users/{userId}/orders/{id}')).toEqual({ userId: '1', id: '5' });
+  });
+
+  test('a Location that cannot be decoded is used as it is', () => {
+    const p = pool();
+    p.learn(byId('POST /users'), {}, answer({}, { location: '/users/50%' }));
+    expect(idFor(p, 'GET /users/{userId}')).toEqual({ userId: '50%' });
   });
 
   test('--param wins, can name its path, and counts as allowed for writes', () => {

@@ -492,6 +492,9 @@ interface CaseResult {
 *   **`POST /api/stop`** (added). It ends a scan and keeps the partial results. Closing the request still discards them.
 *   **Docs pages.** Field lists without tables are read, with limits and allowed values. Endpoints named in sentences count only if the page names no others. If the page has a `<main>` with endpoints, the rest of the page is ignored.
 *   **Local files** may be up to 45 MB, because pages saved from a browser are large. The limit for downloads is still 20 MB.
+*   **API keys listed as parameters.** A header or query parameter that the login already fills in is not tested as input. Otherwise the "missing" case would still send the real key.
+*   **Base URL.** An address that holds a user name or password is refused, because reports show the address.
+*   **Secret names in responses.** Every text and number below a name such as `tokens` or `secret` is hidden, also inside lists and objects.
 
 ### Verification Plan
 

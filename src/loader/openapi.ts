@@ -33,9 +33,17 @@ export function parseSpec(text: string): Json | undefined {
   return value;
 }
 
+function decoded(part: string): string {
+  try {
+    return decodeURIComponent(part);
+  } catch {
+    return part; // A literal "%" in a name.
+  }
+}
+
 function resolvePointer(document: Json, ref: string): unknown {
   const path = ref.slice(ref.indexOf('#/') + 2).split('/');
-  return path.reduce<any>((node, part) => node?.[decodeURIComponent(part).replaceAll('~1', '/').replaceAll('~0', '~')], document);
+  return path.reduce<any>((node, part) => node?.[decoded(part).replaceAll('~1', '/').replaceAll('~0', '~')], document);
 }
 
 /** Follows local references until it reaches a value that is not one. */

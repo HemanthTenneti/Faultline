@@ -89,6 +89,9 @@ function toOptions(docs: string, flags: ScanFlags, { env, cwd }: Io): ScanOption
 }
 const fromCwd = (docs: string, cwd: string) => (/^[a-z][a-z\d+.-]*:\/\//i.test(docs) || isAbsolute(docs) ? docs : resolve(cwd, docs));
 
+/** Text from the docs or the API could otherwise move the cursor or clear the screen. */
+const safe = (text: string): string => text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
+
 async function guardProduction(baseUrl: string, confirmed: boolean, io: Io): Promise<boolean> {
   if (!looksLikeProduction(baseUrl)) return true;
   const bar = '!'.repeat(72);
@@ -111,7 +114,7 @@ function progress(io: Io): (event: ScanEvent) => void {
     if (event.type === 'started') endpoints = event.endpoints.length;
     if (event.type === 'endpoint') {
       done++;
-      if (!io.interactive) io.err(`[${done}/${endpoints}] ${event.id}${event.plannedCases ? `, ${count(event.plannedCases, 'case')}` : ', skipped'}\n`);
+      if (!io.interactive) io.err(`[${done}/${endpoints}] ${safe(event.id)}${event.plannedCases ? `, ${count(event.plannedCases, 'case')}` : ', skipped'}\n`);
     }
     if (event.type === 'case') cases++;
     if (io.interactive && event.type !== 'started') io.err(`\r\u001b[K${event.type === 'finished' ? '' : `Endpoint ${done} of ${endpoints}, ${count(cases, 'request')} judged`}`);
@@ -179,7 +182,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       if (flags.dryRun) {
         const planned = await plan(options);
         const { document: _document, ...api } = planned.api;
-        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : printPlan(planned));
+        io.out(flags.json ? `${JSON.stringify({ ...planned, api: { ...api, endpoints: undefined } }, null, 2)}\n` : safe(printPlan(planned)));
         return;
       }
       if (!options.baseUrl) throw new UsageError('No base URL was given, so there is nothing to test.', 'Pass the address of the API to test, for example --base-url http://localhost:3000');
@@ -192,7 +195,7 @@ export async function main(args: string[], io: Io): Promise<number> {
       const dir = resolve(io.cwd, flags.out);
       await mkdir(dir, { recursive: true });
       await Promise.all((Object.keys(FILES) as (keyof typeof FILES)[]).map((format) => writeFile(join(dir, FILES[format]), reports[format])));
-      const text = printResult(result, relative(io.cwd, dir) || '.');
+      const text = safe(printResult(result, relative(io.cwd, dir) || '.'));
       if (flags.json) {
         io.err(text);
         io.out(reports.json);
@@ -218,7 +221,7 @@ export async function main(args: string[], io: Io): Promise<number> {
         ...(api.warnings.length ? ['', 'Notes:', ...api.warnings.map((w) => `  ${w}`)] : []),
         '',
       ];
-      io.out(lines.join('\n'));
+      io.out(safe(lines.join('\n')));
     });
 
   program
@@ -240,8 +243,8 @@ export async function main(args: string[], io: Io): Promise<number> {
   } catch (error) {
     // Commander uses 1 for its own errors, which here would mean "failures found".
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2;
-    if (error instanceof UsageError || error instanceof LoaderError) io.err(`${error.message}\n${error.suggestion}\n`);
-    else if (error instanceof InvalidArgumentError || (error as NodeJS.ErrnoException).code) io.err(`${(error as Error).message}\n`);
+    if (error instanceof UsageError || error instanceof LoaderError) io.err(safe(`${error.message}\n${error.suggestion}\n`));
+    else if (error instanceof InvalidArgumentError || (error as NodeJS.ErrnoException).code) io.err(safe(`${(error as Error).message}\n`));
     else io.err(`Faultline itself failed. Please report this:\n${(error as Error).stack ?? String(error)}\n`);
     return 2;
   }
