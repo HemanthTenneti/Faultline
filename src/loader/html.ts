@@ -8,6 +8,11 @@ const ONLY_METHOD = new RegExp(`^${METHOD}$`);
 const ONLY_PATH = new RegExp(`^${PATH}$`);
 const RESPONSE_LABEL = /\b(response|returns?|output|result)\b|\b[1-5]\d\d\b/i;
 
+const FIELD_NAME = /^[A-Za-z_$][\w.$[\]-]*$/;
+const FIELD_TYPE = /^(string|str|integer|int|int32|int64|long|number|float|double|decimal|boolean|bool|object|array|list|enum|uuid|date|date-?time|timestamp|email|ur[il]|map|dict|json)\b/i;
+const LIMITS = /^(?:(?:max|min)(?:imum)?(?: (?:items|length))?: *-?[\d.]+[\s•·,;|]*)+$/i;
+const MEDIA_TYPE = /^(?:application|multipart|text|image)\/[\w.+*-]+$/;
+
 const BLOCK = /^(address|article|blockquote|dd|div|dl|dt|h[1-6]|li|ol|p|section|table|tbody|td|th|thead|tr|ul)$/;
 const clean = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
@@ -44,7 +49,14 @@ function generalisePath(path: string, capitals: boolean): { path: string; exampl
 }
 
 function schemaFromWords(words: string): Schema {
-  const text = words.toLowerCase();
+  const text = words.toLowerCase().trim();
+  const union = text.split(/\s*\|\s*|\s+or\s+/);
+  if (union.length > 1 && union.every((part) => FIELD_TYPE.test(part))) {
+    const schemas = union.map((part) => schemaFromWords(part) as { type?: string });
+    return schemas.every(({ type }) => type) ? { type: [...new Set(schemas.map(({ type }) => type!))] } : {};
+  }
+  const item = /^(\w+)\[\]$/.exec(text)?.[1] ?? /^(?:array|list) of (\w+?)s?$/.exec(text)?.[1] ?? /^array<(\w+)>$/.exec(text)?.[1];
+  if (item && FIELD_TYPE.test(item)) return { type: 'array', items: schemaFromWords(item) };
   const format = /e-?mail/.test(text) ? 'email' : /uuid|guid/.test(text) ? 'uuid' : /date-?time|timestamp/.test(text) ? 'date-time' : /\bdate\b/.test(text) ? 'date' : /\bur[il]\b/.test(text) ? 'uri' : undefined;
   if (/\[\]|array|list/.test(text)) return { type: 'array' };
   if (/\b(int|integer|long|int32|int64)\b/.test(text)) return { type: 'integer' };
@@ -76,6 +88,62 @@ interface Row {
   in?: string;
   type: string;
   required: boolean;
+  nullable?: boolean;
+  /** Limits and allowed values, as JSON Schema keywords. */
+  rules?: Record<string, unknown>;
+}
+
+const elements = (node: HTMLElement): HTMLElement[] => node.childNodes.filter((child): child is HTMLElement => child.nodeType === NodeType.ELEMENT_NODE);
+
+/** Reads "limit integer required", where the name and the type are elements of their own. */
+function readFieldLine(line: HTMLElement): Row | undefined {
+  const [name, type, ...rest] = elements(line);
+  if (!name || !type || !/^(code|strong|b|span|dt|a|em)$/i.test(name.tagName)) return undefined;
+  const words = clean(type.text);
+  if (!FIELD_NAME.test(clean(name.text)) || words.length > 60 || !FIELD_TYPE.test(words)) return undefined;
+  const flags = rest.map((flag) => clean(flag.text).toLowerCase());
+  const ownText = clean(line.childNodes.filter((child) => child.nodeType === NodeType.TEXT_NODE).map((child) => child.text).join(' ')).slice(0, 40);
+  const says = (word: RegExp) => word.test(words) || word.test(ownText) || flags.some((flag) => flag.length < 20 && word.test(flag));
+  const row: Row = { name: clean(name.text), type: words, required: says(/\brequired\b/i) && !says(/\bnot required\b/i) };
+  const where = flags.find((flag) => /^(header|path|query|body)$/.test(flag));
+  if (where) row.in = where;
+  if (says(/\bnullable\b/i)) row.nullable = true;
+  return row;
+}
+
+/** Reads a field: its line, or a box that starts with the line and goes on with a description and limits. */
+function readField(box: HTMLElement): Row | undefined {
+  const line = readFieldLine(box);
+  if (line) return line;
+  const [first, ...about] = elements(box);
+  const row = first && readFieldLine(first);
+  // Two lines in one box make it a list of fields.
+  if (!row || about.some(readField)) return undefined;
+  const rules: Record<string, unknown> = {};
+  for (const element of about) {
+    const text = clean(element.text);
+    if (LIMITS.test(text)) {
+      for (const [, end, what, value] of text.matchAll(/(max|min)(?:imum)?(?: (items|length))?: *(-?[\d.]+)/gi)) rules[what ? `${end!.toLowerCase()}${what[0]!.toUpperCase()}${what.slice(1).toLowerCase()}` : `${end!.toLowerCase()}imum`] = Number(value);
+    } else if (/^(allowed|possible|accepted) values|^one of\b/i.test(text)) {
+      const values = element.querySelectorAll('code').map((code) => clean(code.text).replace(/^"(.*)"$/, '$1'));
+      if (values.length) rules.enum = values;
+    }
+  }
+  return { ...row, rules };
+}
+
+function schemaOf(row: Row): Schema {
+  const schema = { ...(schemaFromWords(row.type) as Record<string, unknown>), ...row.rules };
+  if (Array.isArray(schema.enum)) {
+    if (schema.type === 'integer' || schema.type === 'number') schema.enum = schema.enum.map(Number);
+    // The values may be meant for the items of a list, or for only some of the types.
+    if (schema.type !== 'string' && !(schema.enum as unknown[]).every((value) => typeof value === 'number' && !Number.isNaN(value))) delete schema.enum;
+  }
+  if (row.nullable && schema.type) {
+    schema.type = [schema.type, 'null'].flat();
+    if (Array.isArray(schema.enum)) schema.enum = [...(schema.enum as unknown[]), null];
+  }
+  return schema;
 }
 
 function readTable(table: HTMLElement, onCaption: (text: string) => void): Row[] {
@@ -174,6 +242,8 @@ function readCurl(command: string): Curl | undefined {
   return { method: chosen as Method, url, ...(data.length && !asQuery ? { body: data.join('&') } : {}) };
 }
 
+const shape = (path: string): string => path.replace(/\{[^}]+\}/g, '{}');
+
 class Collector {
   readonly endpoints = new Map<string, Endpoint>();
   readonly servers = new Set<string>();
@@ -185,6 +255,8 @@ class Collector {
   /** True after a new section starts and before its endpoint line appears. */
   #between = false;
   #waiting: { rows: Row[]; label: string }[] = [];
+  /** Endpoints known only from a command with a variable in place of the server, such as "$BASE/users". */
+  readonly #shortened = new Set<string>();
 
   label(text: string, headingLevel = 0): void {
     this.#label = text;
@@ -205,12 +277,25 @@ class Collector {
     for (const { rows, label } of waiting) if (this.#current) this.#attach(this.#current, rows, label);
   }
 
-  endpoint(method: Method, server: string | undefined, rawPath: string, query = '', isCommand = false): Endpoint {
+  /** Removes "/users" from "$BASE/users" if the page describes "/v1/users". */
+  dropShortened(): void {
+    for (const id of this.#shortened) {
+      const { method, path } = this.endpoints.get(id)!;
+      if ([...this.endpoints.values()].some((e) => e.method === method && e.path !== path && shape(e.path).endsWith(shape(path)))) this.endpoints.delete(id);
+    }
+  }
+
+  media(type: string): void {
+    const endpoint = this.#current;
+    if (endpoint && !this.#between && /\b(body|request)\b/i.test(this.#label) && !/json|x-www-form-urlencoded|\*/.test(type)) endpoint.unsupported ??= `It takes a ${type} body, which Faultline cannot build.`;
+  }
+
+  endpoint(method: Method, server: string | undefined, rawPath: string, query = '', isCommand = false, isShortened = false): Endpoint {
     if (server) this.servers.add(server);
     const general = generalisePath(rawPath, isCommand);
     // "/users/123" is an example of "/users/:userId" when the page already described that.
-    const shape = (value: string) => value.replace(/\{[^}]+\}/g, '{}');
-    const known = [...this.endpoints.values()].find((e) => e.method === method && shape(e.path) === shape(general.path));
+    const same = [...this.endpoints.values()].filter((e) => e.method === method);
+    const known = same.find((e) => shape(e.path) === shape(general.path)) ?? (isShortened ? same.find((e) => shape(e.path).endsWith(shape(general.path))) : undefined);
     const { path, examples } = known ? { path: known.path, examples: {} as Record<string, string> } : general;
     const id = `${method} ${path}`;
     let endpoint = this.endpoints.get(id);
@@ -221,7 +306,9 @@ class Collector {
         this.#param(endpoint, { name: name!, in: 'path', required: true, schema: { type: example && /^\d+$/.test(example) ? 'integer' : 'string' }, style: 'simple', explode: false, ...(example ? { example } : {}) });
       }
       this.endpoints.set(id, endpoint);
+      if (isShortened) this.#shortened.add(id);
     }
+    if (!isShortened) this.#shortened.delete(id);
     for (const [name, value] of new URLSearchParams(query)) this.#param(endpoint, { name, in: 'query', required: false, schema: { type: 'string' }, style: 'form', explode: true, ...(value && !/[{<$]/.test(value) ? { example: value } : {}) });
     this.#current = endpoint;
     this.#sectionLevel = this.#headingLevel;
@@ -248,9 +335,10 @@ class Collector {
       const where = `${row.in ?? ''} ${row.in ? '' : label}`.toLowerCase();
       const takesBody = ['POST', 'PUT', 'PATCH'].includes(endpoint.method);
       const inPath = endpoint.params.some((p) => p.in === 'path' && p.name === row.name);
-      const location = inPath || /\bpath\b/.test(where) ? 'path' : /\bheaders?\b/.test(where) ? 'header' : /\bquery\b/.test(where) ? 'query' : takesBody ? 'body' : 'query';
-      const schema = schemaFromWords(row.type);
+      const location = row.in === undefined && /\bbody\b/.test(where) && endpoint.method !== 'GET' ? 'body' : inPath || /\bpath\b/.test(where) ? 'path' : /\bheaders?\b/.test(where) ? 'header' : /\bquery\b/.test(where) ? 'query' : takesBody ? 'body' : 'query';
+      const schema = schemaOf(row);
       if (location === 'path' && !inPath) continue;
+      if (location === 'header' && /^authorization$/i.test(row.name) && row.required && endpoint.auth === 'unknown') Object.assign(endpoint, { auth: 'required', security: [[{ type: 'bearer' }]] });
       if (location === 'header' && /^(authorization|content-type|accept)$/i.test(row.name)) continue;
       if (location !== 'body') {
         this.#param(endpoint, { name: row.name, in: location, required: row.required || location === 'path', schema, style: location === 'query' ? 'form' : 'simple', explode: location === 'query' });
@@ -267,6 +355,9 @@ class Collector {
   json(value: unknown): void {
     const endpoint = this.#current;
     if (!endpoint || RESPONSE_LABEL.test(this.#label) || !['POST', 'PUT', 'PATCH'].includes(endpoint.method)) return;
+    const fields = (endpoint.body?.schema as { properties?: object } | undefined)?.properties;
+    // An example with other fields is more likely a response.
+    if (fields && Object.keys(fields).length && !Object.keys(value as object).every((key) => key in fields)) return;
     if (endpoint.body) endpoint.body.example ??= value;
     else endpoint.body = { required: false, mediaType: 'application/json', schema: schemaFromExample(value), example: value };
   }
@@ -274,9 +365,10 @@ class Collector {
   curl(command: string): void {
     const curl = readCurl(command);
     if (!curl) return;
-    const match = new RegExp(`^${PATH}$`).exec(curl.url.replace(/^(\$\w+|\$?\{\w+\}|<[^>]+>)(?=\/)/, ''));
+    const url = curl.url.replace(/^(\$\w+|\$?\{\w+\}|<[^>]+>)(?=\/)/, '');
+    const match = new RegExp(`^${PATH}$`).exec(url);
     if (!match) return;
-    this.endpoint(curl.method, match[1], match[2]!, match[3], true);
+    this.endpoint(curl.method, match[1], match[2]!, match[3], true, url !== curl.url);
     const body = curl.body === undefined ? undefined : parseJson(curl.body);
     if (body !== undefined) this.json(body);
   }
@@ -302,10 +394,19 @@ function readCode(text: string, out: Collector): boolean {
   return true;
 }
 
-function visit(element: HTMLElement, out: Collector): void {
+/** An endpoint inside a sentence, as in "get the ID from GET /users", does not start its description. */
+function isMention(before: string, element: HTMLElement): boolean {
+  return clean(before) !== '' && !/:\s*$/.test(before) && !BLOCK.test(element.tagName.toLowerCase());
+}
+
+function visit(element: HTMLElement, out: Collector, mentions: string[]): void {
   let method: Method | undefined;
+  let before = '';
   for (const node of element.childNodes) {
-    if (node.nodeType !== NodeType.ELEMENT_NODE) continue;
+    if (node.nodeType !== NodeType.ELEMENT_NODE) {
+      if (node.nodeType === NodeType.TEXT_NODE) before += node.text;
+      continue;
+    }
     const child = node as HTMLElement;
     const tag = child.tagName?.toLowerCase() ?? '';
     if (['script', 'style', 'noscript', 'svg', 'head'].includes(tag)) continue;
@@ -320,6 +421,10 @@ function visit(element: HTMLElement, out: Collector): void {
 
     const text = child.text.length < 400 ? clean(textOf(child)) : '';
     const whole = ENDPOINT.exec(text);
+    if (whole && isMention(before, child)) {
+      mentions.push(text);
+      continue;
+    }
     if (whole) {
       out.endpoint(whole[1] as Method, whole[2], whole[3]!, whole[4]);
       continue;
@@ -334,17 +439,39 @@ function visit(element: HTMLElement, out: Collector): void {
       method = undefined;
       continue;
     }
+    if (MEDIA_TYPE.test(text)) {
+      out.media(text);
+      continue;
+    }
+    const field = readField(child);
+    if (field) {
+      out.table([field]);
+      continue;
+    }
     if (/^h[1-6]$|^(strong|b|dt|legend|caption|summary)$/.test(tag) || (text && text.length < 60 && !child.childNodes.some((n) => n.nodeType === NodeType.ELEMENT_NODE))) out.label(text, Number(/^h([1-6])$/.exec(tag)?.[1] ?? 0));
-    visit(child, out);
+    visit(child, out, mentions);
   }
 }
 
 /** Finds endpoints in a hand-written documentation page. Everything it returns is marked as guessed. */
 export function extractFromHtml(html: string, pageUrl: string): ApiModel {
   const root = parse(html, { blockTextElements: { script: true, style: true } });
-  const out = new Collector();
-  visit(root, out);
-  out.finish();
+  const read = (from: HTMLElement): Collector => {
+    const found = new Collector();
+    const mentions: string[] = [];
+    visit(from, found, mentions);
+    found.finish();
+    found.dropShortened();
+    for (const mention of found.endpoints.size ? [] : mentions) {
+      const match = ENDPOINT.exec(mention)!;
+      found.endpoint(match[1] as Method, match[2], match[3]!, match[4]);
+    }
+    return found;
+  };
+  // Menus, footers and try-it panels repeat endpoints in short forms.
+  const main = root.querySelector('main');
+  const inMain = main && read(main);
+  const out = inMain?.endpoints.size ? inMain : read(root);
   const endpoints = [...out.endpoints.values()];
   return {
     title: clean(root.querySelector('title')?.text ?? root.querySelector('h1')?.text ?? 'Untitled API'),

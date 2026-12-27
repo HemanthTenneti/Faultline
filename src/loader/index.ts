@@ -2,7 +2,7 @@ import type { ApiModel, DocsInput } from '../types.ts';
 import { findSpec } from './discover.ts';
 import { extractFromHtml } from './html.ts';
 import { parseSpec, toModel } from './openapi.ts';
-import { DocsFetcher, isUrl, LoaderError, readLocalFile, type SourceText } from './source.ts';
+import { DocsFetcher, isUrl, LoaderError, readLocalFile, SAVE_PAGE, type SourceText } from './source.ts';
 
 export { LoaderError } from './source.ts';
 
@@ -35,7 +35,7 @@ async function load(input: DocsInput, fetcher: DocsFetcher): Promise<ApiModel> {
   if (extracted.endpoints.length) return extracted;
   throw new LoaderError(
     'No endpoints were found on this page. It may build its content with JavaScript, which Faultline does not run.',
-    'Look for a link to an openapi.json or swagger.json file in the documentation and use that address instead.',
+    `Look for a link to an openapi.json or swagger.json file in the documentation and use that address. ${SAVE_PAGE}`,
   );
 }
 

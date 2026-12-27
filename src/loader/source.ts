@@ -5,10 +5,15 @@ import { resolve } from 'node:path';
 import { Agent, request } from 'undici';
 
 const MAX_BYTES = 20 * 1024 * 1024;
+/** Pages saved from a browser are large. The browser interface allows about as much. */
+const MAX_FILE_BYTES = 45 * 1024 * 1024;
 const TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 5;
 
 /** A problem with the documentation, worded for the person running the tool. */
+/** What to do when only a browser can show the page. */
+export const SAVE_PAGE = 'If the page opens in your browser, save it there as "Webpage, Complete" and give Faultline the saved file.';
+
 export class LoaderError extends Error {
   readonly suggestion: string;
   constructor(message: string, suggestion = '') {
@@ -102,7 +107,8 @@ export class DocsFetcher {
       }
       if (response.statusCode >= 400) {
         await response.body.dump();
-        throw new LoaderError(`${current} answered with status ${response.statusCode}.`, 'Check the address, and that it opens without signing in.');
+        const blocked = [401, 403, 429, 503].includes(response.statusCode);
+        throw new LoaderError(`${current} answered with status ${response.statusCode}${response.headers['cf-mitigated'] ? ', because it only lets browsers in' : ''}.`, blocked ? `It may need a login or only let browsers in. ${SAVE_PAGE}` : 'Check the address, and that it opens without signing in.');
       }
       const chunks: Buffer[] = [];
       let size = 0;
@@ -133,7 +139,7 @@ export class DocsFetcher {
 export async function readLocalFile(path: string): Promise<SourceText> {
   const location = resolve(path);
   try {
-    if ((await stat(location)).size > MAX_BYTES) throw new LoaderError(`${path} is larger than 20 MB.`);
+    if ((await stat(location)).size > MAX_FILE_BYTES) throw new LoaderError(`${path} is larger than 45 MB.`);
     return { text: await readFile(location, 'utf8'), location, isRemote: false, contentType: '' };
   } catch (error) {
     if (error instanceof LoaderError) throw error;

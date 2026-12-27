@@ -148,6 +148,16 @@ describe('finding a spec behind a docs page', () => {
     const error = await loadApi(`${base}/`).catch((e: unknown) => e);
     expect(error).toBeInstanceOf(LoaderError);
     expect((error as LoaderError).suggestion).toMatch(/openapi\.json/);
+    expect((error as LoaderError).suggestion).toContain('Webpage, Complete');
+  });
+
+  test('says how to read a page that only lets browsers in', async () => {
+    const server = createServer((_req, res) => void res.writeHead(403, { 'cf-mitigated': 'challenge' }).end('Just a moment...'));
+    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    const error = (await loadApi(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`).catch((e: unknown) => e)) as LoaderError;
+    server.close();
+    expect(error.message).toContain('only lets browsers in');
+    expect(error.suggestion).toContain('Webpage, Complete');
   });
 });
 
@@ -194,6 +204,40 @@ describe('layouts seen on real sites', () => {
       'https://x.test',
     );
     expect(endpoints.map((e) => [e.id, e.params.map((p) => p.name)])).toEqual([['GET /cats', ['breed']], ['GET /dogs', ['size']], ['GET /birds', ['wings']]]);
+  });
+
+  test('fields laid out without tables, with limits and allowed values', () => {
+    const { endpoints, servers } = extractFromHtml(read('docs/rendered-fields.html'), 'https://docs.zoo.test');
+    // Not the ones that sentences mention, the shortened path in the first curl, or the footer.
+    expect(endpoints.map((e) => e.id)).toEqual(['GET /api/v1/zoos/{zoo_id}/animals', 'POST /api/v1/zoos/{zoo_id}/animals', 'POST /api/v1/photos', 'GET /api/v1/keepers']);
+    const [list, add, photo, keepers] = endpoints as [Endpoint, Endpoint, Endpoint, Endpoint];
+    expect(list.params).toMatchObject([
+      { name: 'zoo_id', in: 'path', required: true, schema: { type: 'integer', minimum: 1, maximum: 2147483647 } },
+      { name: 'diet', in: 'query', required: false, schema: { type: 'string', enum: ['any', 'meat', 'plants'] } },
+      { name: 'cursor', in: 'query', required: false, schema: { type: ['string', 'null'], maxLength: 40 } },
+    ]);
+    expect([list.auth, list.security, keepers.auth]).toEqual(['required', [[{ type: 'bearer' }]], 'unknown']);
+    expect(add.params.map((p) => p.name)).toEqual(['zoo_id']);
+    expect(add.body).toMatchObject({
+      required: true,
+      schema: {
+        required: ['name', 'keepers'],
+        properties: { name: { type: 'string', minLength: 1, maxLength: 80 }, zoo_id: { type: 'integer' }, keepers: { type: 'array', items: { type: 'integer' }, minItems: 1, maxItems: 5 }, tag: { type: ['integer', 'string', 'null'] } },
+      },
+      example: { name: 'Leo', keepers: [3] },
+    });
+    expect(photo.unsupported).toContain('multipart/form-data');
+    expect(servers).toEqual(['https://api.zoo.test']);
+  });
+
+  test('sentences count when nothing else names an endpoint', () => {
+    const { endpoints } = extractFromHtml('<p>Call <code>GET /cats</code> to list cats, or <code>POST /cats</code> to add one.</p>', 'https://x.test');
+    expect(endpoints.map((e) => e.id)).toEqual(['GET /cats', 'POST /cats']);
+  });
+
+  test('a response example does not become the request example', () => {
+    const { endpoints } = extractFromHtml('<h2>POST /cats</h2><h3>Body</h3><table><tr><th>Name</th><th>Type</th></tr><tr><td>name</td><td>string</td></tr></table><pre>{"id": 1, "status": "ok"}</pre>', 'https://x.test');
+    expect(endpoints[0]!.body?.example).toBeUndefined();
   });
 
   test('real IDs in example paths become parameters', () => {

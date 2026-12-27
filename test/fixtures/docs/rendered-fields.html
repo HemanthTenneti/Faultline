@@ -1,0 +1,47 @@
+<!doctype html>
+<html><head><title>Zoo API</title></head><body>
+<nav><a>Overview</a><a>List animals</a></nav>
+<main>
+<article>
+  <h2>Quickstart</h2>
+  <p>Every call needs a token. The health check, <a><code>GET /health</code></a>, does not.</p>
+  <pre>curl "$BASE/keepers?zoo_id=$ZOO" -H "$AUTH"</pre>
+  <pre>{ "status": "success", "data": [] }</pre>
+</article>
+<article>
+  <header><p>Animals</p><h2>List animals</h2></header>
+  <p><span>GET</span><span>/api/v1/zoos/{zoo_id}/animals</span></p>
+  <p>Get the ID from <a><code>GET /zoos</code></a>, or call <code>DELETE /zoos/{zoo_id}</code> to close one.</p>
+  <section><div><h3>Authentication</h3></div><div><div><code>Authorization</code><span>string</span><span>Header</span><span>Required</span></div><p>Your token.</p></div></section>
+  <section><div><h3>Path parameters</h3></div><div><div><div><code>zoo_id</code><span>integer</span><span>Required</span></div><p>From <code>GET /zoos</code>.</p><p>Max: 2147483647 • Min: 1</p></div></div></section>
+  <section><div><h3>Query parameters</h3></div><div>
+    <div><div><code>diet</code><span>string</span><span>Default: <code>"any"</code></span></div><p>What they eat. Required for big zoos.</p><div>Allowed values:<code>any</code><code>meat</code><code>plants</code></div></div>
+    <div><div><code>cursor</code><span>string</span><span>nullable</span></div><p>Max length: 40</p></div>
+  </div></section>
+  <section><div><h3>Responses</h3></div><div><h3><button><span><span>200</span> Success</span></button></h3></div><div><h3><button><span><span>404</span> No such zoo. See <code>GET /zoos</code>.</span></button></h3></div></section>
+</article>
+<article>
+  <header><p>Animals</p><h2>Add an animal</h2></header>
+  <p><span>POST</span><span>/api/v1/zoos/{zoo_id}/animals</span></p>
+  <section><div><h3>Path parameters</h3></div><div><div><div><code>zoo_id</code><span>integer</span><span>Required</span></div></div></div></section>
+  <section><div><h3>Request body</h3><code>application/json</code></div><div>
+    <div><div><code>name</code><span>string</span><span>Required</span></div><p>Min length: 1 • Max length: 80</p></div>
+    <div><div><code>zoo_id</code><span>integer</span></div><p>The zoo it came from.</p></div>
+    <div><div><code>keepers</code><span>integer[]</span><span>Required</span></div><p>Min items: 1 • Max items: 5</p></div>
+    <div><div><code>tag</code><span>integer | string</span><span>nullable</span></div></div>
+  </div></section>
+  <pre>curl -X POST 'https://api.zoo.test/api/v1/zoos/7/animals' -H 'Authorization: x' -d '{"name":"Leo","keepers":[3]}'</pre>
+  <pre>{ "status": "success", "id": 5 }</pre>
+</article>
+<article>
+  <header><p>Photos</p><h2>Upload a photo</h2></header>
+  <p><span>POST</span><span>/api/v1/photos</span></p>
+  <section><div><h3>Request body</h3><code>multipart/form-data</code></div><div><div><div><code>file</code><span>string</span><span>Required</span></div></div></div></section>
+</article>
+<article>
+  <header><p>Keepers</p><h2>List keepers</h2></header>
+  <p><span>GET</span><span>/api/v1/keepers</span></p>
+</article>
+</main>
+<footer><div><span>GET</span><span>/animals</span></div></footer>
+</body></html>
