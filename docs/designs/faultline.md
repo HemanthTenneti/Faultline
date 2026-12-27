@@ -8,7 +8,7 @@
 
 ## Overview
 
-Faultline reads an API's documentation, sends each endpoint one valid request and many deliberately bad ones, and reports what broke and why. It runs as a command-line tool and as a browser interface opened with `faultline ui`. Both use the same engine and give the same results.
+Faultline reads an API's documentation, sends each endpoint one valid request and many deliberately bad ones, and reports what broke and why. It runs as a command-line tool and as a browser interface opened with `faultline ui`. Both use the same engine and give the same results. This is a new project; there is no existing code.
 
 ## The Problem
 
@@ -46,9 +46,9 @@ None.
 ## Critical User Journeys (CUJs)
 
 1.  **Developer in CI**
-    *   **Given** an OpenAPI file and a test server, **when** they run `faultline scan openapi.yaml --base-url http://localhost:3000`, **then** three report files appear in `faultline-report/` and the exit code is 1 if a confirmed high-severity failure was found, otherwise 0.
+    *   **Given** an OpenAPI file and a test server, **when** they run `faultline scan openapi.yaml --base-url http://localhost:3000`, **then** three report files appear in `faultline-report/` and the exit code is 1 if a confirmed high-severity failure was found, 2 if nothing could be tested, otherwise 0.
 2.  **Cautious developer**
-    *   **Given** an unfamiliar spec, **when** they add `--dry-run`, **then** every planned request is listed and nothing is sent to the API.
+    *   **Given** an unfamiliar spec, **when** they add `--dry-run`, **then** every planned request is listed and nothing is sent to the API. `--base-url` is still required. Path IDs that a real scan would discover are shown as sample values with a note.
 3.  **Developer with only a docs page**
     *   **Given** a docs page URL, **when** they run `faultline routes <url>`, **then** they see which endpoints were found, how each was found, and how certain the reading is.
 4.  **Less technical user**
@@ -149,8 +149,20 @@ interface CaseDraft {
   expect?: Expectation;                // omitted for value changes
 }
 
-type Expectation = 'reject' | 'accept' | 'no-crash' | 'not-found' | 'unauthorized' | 'method-not-allowed';
+type Expectation = 'reject' | 'accept' | 'no-crash' | 'not-found' | 'unauthorized' | 'forbidden' | 'method-not-allowed';
 ```
+
+| Expectation | Passes on | Inconclusive on | Otherwise |
+| :--- | :--- | :--- | :--- |
+| `reject` | 4xx | 409 | `validation-gap` |
+| `accept` | 2xx, 3xx | 4xx except 400 and 422 | `over-strict` |
+| `no-crash` | below 500 | | |
+| `not-found` | 4xx | | `wrong-status` |
+| `unauthorized` (no or invalid credentials) | 401, 403 | other 4xx | `auth-bypass` |
+| `forbidden` (another user's ID) | 401, 403, 404 | other 4xx | `possible-idor` |
+| `method-not-allowed` | 405, 501, 401, 403 | 429 | 2xx: `undocumented-method`; other: `wrong-status` |
+
+A 5xx is a failure under every expectation, apart from 501 in the last row. A 429 that outlasts the retries is always inconclusive.
 
 Removing or emptying a path parameter would address a different route, so those two generators leave path parameters alone.
 
@@ -171,7 +183,7 @@ Text parameters (path, query, header) are always strings on the wire. They are c
 | `bad-formats` | Invalid email, date, UUID, URI; values outside an enum; pattern breaks | validator |
 | `malformed-body` | Broken JSON; an undocumented Content-Type; no body; a body padded to 2 MB | `reject`; validator for no body; `no-crash` for the padded body |
 | `missing-resource` | IDs of the right type that do not exist | `not-found` |
-| `auth` | No credentials; an expired-looking or invalid credential; other users' IDs if given | `unauthorized`, or `not-found` for other users' IDs |
+| `auth` | No credentials; an expired-looking or invalid credential; other users' IDs if given | `unauthorized`, or `forbidden` for other users' IDs |
 | `injection` | SQL, NoSQL and script probes in string fields | `no-crash`, always "needs review" |
 | `wrong-method` | Methods the path does not document | `method-not-allowed` |
 
@@ -181,12 +193,12 @@ Generators sit in an ordered array in `generator/index.ts`. Adding one means wri
 
 Requests go out one at a time, at least `1000 / rate` ms apart, through `undici`, without following redirects so credentials never leave the target host. The order is chosen so that real IDs exist before they are needed: list and create endpoints first, then read, update, and delete.
 
-*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. It remembers which ones this scan created. `--param name=value` overrides it. An ID that was deleted is replaced by the next one.
-*   **Other people's records are left alone.** A POST, PUT, PATCH or DELETE with a path parameter only uses an ID that this scan created or that was given with `--param`. If there is none, the endpoint is skipped and the report says why. `--allow-existing` lifts this for throwaway databases. Requests without a path parameter, such as creating a user, are sent as documented, so a scan does add records.
+*   **Real IDs.** The resource pool collects IDs from successful list and create responses and uses them for path parameters below that collection. In a response object, or in each object of a list (at the top level or under a single array property), the ID is the property named like the path parameter, then `id`, `_id` or `uuid`; failing that, the last segment of a `Location` header. IDs are stored under the path before the parameter, so `/users/{userId}` uses IDs from `/users`. The pool remembers which ones this scan created. `--param name=value` overrides it. If the same name follows different paths, the value must say which one, as in `--param /users:id=5`; Faultline refuses an ambiguous value. `--other-id` works the same way. An ID that was deleted is replaced by the next one.
+*   **Other people's records are left alone.** A POST, PUT, PATCH or DELETE with a path parameter only uses an ID that this scan created or that was given with `--param`. If there is none, the endpoint is skipped and the report says why. Cases that use an ID that does not exist are exempt, because they have nothing to change. `--allow-existing` lifts this for throwaway databases. Requests without a path parameter, such as creating a user, are sent as documented, so a scan does add records.
 *   **Baseline.** If the full valid request is refused with 400 or 422, Faultline retries with only required fields. If that fails too, the endpoint is marked "baseline failed" and its passing cases are reported as inconclusive. Crashes and leaks found there still count. On 401 or 403 the remaining cases, except auth, are skipped, with a hint to supply credentials.
 *   **Throttling.** On 429, Faultline waits as told (at most 30 seconds) and retries twice, then marks the case inconclusive.
-*   **Lost API.** After three network failures in a row, Faultline resends the last request that worked. If that fails, the API is down: the scan stops, the case before the first failure is reported as the likely cause with a high-severity `api-down` finding, and partial reports are written. If it works, the rest of that endpoint is skipped as inconclusive.
-*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. Undocumented methods are only probed with an ID that does not exist. `--include` and `--exclude` select endpoints.
+*   **Lost API.** After three network failures in a row, Faultline resends the last request that worked. If that fails, the API is down: the scan stops, the first request that failed is reported as the likely cause with a high-severity `api-down` finding, and partial reports are written. If it works, the rest of that endpoint is skipped as inconclusive.
+*   **Harm limits.** `--read-only` sends only GET and HEAD. Another user's IDs are only tried with GET. Undocumented methods are only probed with an ID that does not exist and an empty body. On a path without an ID, DELETE is not probed at all, because an unlisted `DELETE /users` might work. `--include` and `--exclude` select endpoints.
 
 Another user's IDs come from `--other-id name=value`. A success there is reported as a possible IDOR, marked "needs review" because the record may be public. Without the flag the check does not run, and the report lists it as not tested. Guessing neighbouring IDs was dropped: a success would say nothing about who owns the record.
 
@@ -205,13 +217,14 @@ Another user's IDs come from `--other-id name=value`. A success there is reporte
 | Valid boundary value refused with 400 or 422 | `over-strict` | low | confirmed |
 | Undocumented status; 404 instead of 405 | `undocumented-status`, `wrong-status` | low | confirmed |
 | 2 MB body accepted | `no-size-limit` | low | needs review |
-| Crash, database error or unescaped script after an injection probe | `injection` | high or medium | needs review |
+| Crash or database error after an injection probe | `injection` | high | needs review |
+| Script probe returned unescaped in an HTML response | `injection` | medium | needs review |
 | Another user's resource returned | `possible-idor` | high | needs review |
 | 2xx for an ID that does not exist: GET | `wrong-status` | medium | confirmed |
 | 2xx for an ID that does not exist: other methods, which may be written to repeat safely | `wrong-status` | low | needs review |
 | 2xx from a method the docs do not list | `undocumented-method` | medium | needs review |
 
-A finding is "confirmed" or "needs review". Only confirmed findings affect the exit code: 0 for none at or above `--fail-on` (default `high`), 1 for at least one, 2 for bad usage, an unreachable API, or a scan in which no baseline succeeded. The last rule stops an expired token from turning CI green. A schema that cannot be compiled produces a warning, never a finding.
+A finding is "confirmed" or "needs review". Only confirmed findings affect the exit code: 0 for none at or above `--fail-on` (default `high`), 1 for at least one, 2 for bad usage, an unreachable API, or a scan in which no baseline succeeded. If both 1 and 2 apply, 1 wins. The last rule stops an expired token from turning CI green. A schema that cannot be compiled produces a warning, never a finding.
 
 ### Reports
 
@@ -251,7 +264,7 @@ All three formats come from one `ScanResult`. Each starts with a summary: endpoi
 
 *   **Pros**: Mature negative testing from OpenAPI documents.
 *   **Cons**: They run on Python and Java, start from a spec rather than a docs page, and write for developers. Faultline would still need its own loader, judge wording, reports and interface, and users would install a second runtime.
-*   **Reason for Rejection**: The parts that could be reused are smaller than the parts that could not. The brief also asks for a TypeScript generator that contributors can extend.
+*   **Reason for Rejection**: The parts that could be reused are smaller than the parts that could not. The project owner also asked for a generator in TypeScript that contributors can extend.
 
 ### Alternative F: `@apidevtools/swagger-parser`
 
@@ -318,6 +331,28 @@ interface Finding {
   kind: FindingKind; severity: 'high' | 'medium' | 'low'; status: 'confirmed' | 'needs-review';
   explanation: string; expected: string; evidence?: string;
 }
+interface TestCase extends CaseDraft {       // a draft after duplicate removal and checking
+  id: string; generator: string; expect: Expectation;
+}
+interface SentRequest { method: Method; url: string; headers: Record<string, string>; body?: string }
+interface ReceivedResponse {
+  status: number; headers: Record<string, string>; body: string; truncated: boolean; durationMs: number;
+}
+interface Exchange { request: SentRequest; response?: ReceivedResponse; error?: { kind: 'timeout' | 'network'; message: string } }
+interface EndpointResult {
+  endpoint: Endpoint; baseline: 'passed' | 'failed' | 'skipped'; note?: string;
+  cases: CaseResult[]; omittedCases: number;
+}
+interface ScanResult {
+  schemaVersion: 1; startedAt: string; durationMs: number; baseUrl: string;
+  api: Omit<ApiModel, 'document' | 'endpoints'>;
+  endpoints: EndpointResult[]; notTested: string[]; stoppedEarly?: string; summary: Summary;
+}
+type ScanEvent =
+  | { type: 'started'; endpoints: string[] }
+  | { type: 'endpoint'; id: string; plannedCases: number }
+  | { type: 'case'; endpointId: string; result: CaseResult }
+  | { type: 'finished'; result: ScanResult };
 interface CaseResult {
   caseId: string; name: string; generator: string; request: SentRequest; curl: string;
   response?: ReceivedResponse; error?: string; outcome: 'pass' | 'fail' | 'inconclusive';
@@ -328,7 +363,7 @@ interface CaseResult {
 #### Phase 2: Loader
 
 *   `src/loader/source.ts` (Create): `readSource(input)` returns `{ text, location, isRemote, contentType }`. 20 MB limit and 15 second timeout.
-*   `src/loader/openapi.ts` (Create): `toModel(document, location)`. Bundle references with `@scalar/json-magic` (file plugin only for local input), validate for warnings, `upgrade`, rewrite each `#/` reference to `faultline:request#/`, then build endpoints. Path-level parameters merge with operation parameters. Cookie parameters become warnings. JSON is preferred over form bodies; other media types set `unsupported`. `security: []` or an empty requirement object gives `none` or `optional`.
+*   `src/loader/openapi.ts` (Create): `toModel(document, location)`. Bundle references with `@scalar/json-magic` (file plugin only for local input), validate for warnings, `upgrade`, rewrite each `#/` reference to `faultline:doc#/`, then build endpoints. The registry makes the request and response copies by replacing `doc` with `request` or `response` in the document and in any schema it is asked to check. Path-level parameters merge with operation parameters. Cookie parameters become warnings. JSON is preferred over form bodies; other media types set `unsupported`. `security: []` or an empty requirement object gives `none` or `optional`.
 *   `src/loader/discover.ts` (Create): `findSpec(html, pageUrl, fetchText)` returns the first candidate that parses as a spec, in the order of the table above. At most 25 candidates are fetched. Linked scripts named like `swagger-initializer.js` or `swagger-ui-init.js` are read too.
 *   `src/loader/html.ts` (Create): `extractFromHtml(html, pageUrl)`. Find the innermost elements whose text is `METHOD /path`, then curl commands. Convert `:id`, `<id>` and `<int:id>` to `{id}`. Assign each parameter table and JSON example to the nearest preceding endpoint. Table columns are matched by header words (name, type, required, in, description). A JSON example becomes a schema with types and no required fields.
 *   `src/loader/index.ts` (Create): `loadApi(input)` where input is a path, URL or `{ name, text }`. Errors are `LoaderError` with a plain message and a suggested next step.
@@ -337,7 +372,7 @@ interface CaseResult {
 #### Phase 3: Schema tools and case generator
 
 *   `src/schema/registry.ts` (Create): `SchemaRegistry` with `resolve(schema)`, `validate(schema, value, 'request' | 'response')` returning `{ valid, errors }` or `{ unknown: reason }`.
-*   `src/schema/sample.ts` (Create): `sample(schema, registry, { requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. Emails, UUIDs and unconstrained strings contain the placeholder `{{unique}}`, which `send` replaces with a run tag plus a counter. Checks and duplicate removal work on the template.
+*   `src/schema/sample.ts` (Create): `sample(schema, registry, { requiredOnly })`. Merges `allOf`, uses the first `anyOf`/`oneOf` branch that validates, stops at depth 6. Emails and unconstrained strings contain the marker `{{unique}}`; UUIDs are the marker `{{uuid}}`. `fill(plan, n)` replaces them with a value built from a random tag chosen once per scan and the counter `n`, always giving a valid email or UUID. The runner calls it with a new `n` for each request. Validation uses `fill(plan, 0)`; duplicate removal compares unfilled plans.
 *   `src/schema/fields.ts` (Create): `listFields(endpoint, registry)`, and immutable `setAt`/`removeAt` by JSON Pointer. Array items are represented by index 0.
 *   `src/generator/baseline.ts`, `context.ts`, `index.ts`, `generators/*.ts` (Create): as designed above. `generateCases(endpoint, baseline, options)` returns `{ cases, omitted }`.
 *   `test/unit/sample.test.ts`, `test/unit/generator.test.ts` (Create): each generator has a test of the exact cases for a small endpoint; every `reject` case fails validation; every case differs from the baseline in one place; the case limit is reported.
